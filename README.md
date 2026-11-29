@@ -16,7 +16,10 @@ node server.mjs
 
 点击“漫游”进入第一人称校园街景（无遮挡视野，低头可见裙摆与高跟鞋），按 `V` 或点“第三人称”（也可以[从伯襄路第三人称直接出发](https://gavin0915023-dev.github.io/henu-jinming-map/?view=boxiang&person=third)）切换至第三人称角色。漫游移动速度已提速（第一人称步行 16 m/s、Shift 疾跑 38 m/s；第三人称步行 8 m/s、Shift 疾跑 22 m/s）。
 
-支持直接导入真实 3D 游戏模型（`.glb` / `.gltf` / `.vrm`，如米哈游模之屋官方爱莉希雅 MMD 转换后的 `.glb`）：在漫游模式点底部**“导入模型”**按钮，或直接把 `.glb` / `.vrm` 文件拖进地图画面，会自动缩放到标准身高、落地对齐、驱动内置或人形骨骼动画并保存在浏览器本地（右键点“导入模型”可恢复默认）。也可单独打开[角色试镜页](https://gavin0915023-dev.github.io/henu-jinming-map/verification/elysia-study.html)预览或拖入模型。
+支持直接接入 **真实 3D 游戏原版模型**（**MMD `.pmx` / `.pmd` / `.zip` 压缩包 / 整个模型文件夹**，以及 `.glb` / `.gltf` / `.vrm`，并支持可选 `.vmd` 动作）：
+- **网页拖放（零配置）**：从米哈游官方 **模之屋（AplayBox）** 下载《崩坏3》爱莉希雅「真我·人之律者」官方 MMD 模型，直接把 `.zip` 或解压后的整个文件夹拖入地图画面（或点漫游底栏**“导入模型”**），会自动缩放至 1.68 m、脚底贴地、自动驱动 MMD / VRM / Mixamo 骨骼行走/冲刺/跳跃/眨眼与头发裙摆飘动，并缓存在浏览器本地（右键“导入模型”可还原默认角色）。
+- **本地目录放置**：也可直接放入 `assets/avatar/` 后运行 `node scripts/set-avatar.mjs`（详见 [`assets/avatar/README.md`](assets/avatar/README.md)），每次打开自动加载 100% 游戏原版建模与贴图。
+- 也可单独打开[角色试镜页](https://gavin0915023-dev.github.io/henu-jinming-map/verification/elysia-study.html)预览或拖入模型。
 
 ![爱莉希雅漫游模型：侧身抬手、背面头纱和行走姿态](verification/elysia-preview.webp)
 
@@ -59,7 +62,7 @@ node server.mjs
 - `landmark-wings.js`：经济学院、数学楼、生命科学院和华苑餐厅。使用原轮廓裁切退台和门洞，两种渲染器共用同一组表面。露台栏杆与球场围网共用一个索引网格，每段栏板只占一个四边形。
 - `dongyuan.js`：东苑八栋宿舍的沿街山墙、阳台窗、楼梯间与屋面。保留各楼原轮廓，两种渲染器共用同一组立面，窗框和玻璃沿用原有 360 米索引分块。
 - `routing.js` / `minimap.js` / `tour.js`：校园路网 A* 步行寻路、漫游小地图与三条校园主题云游路线。
-- `avatar.js` / `custom-avatar.js` / `assets/GLTFLoader.js` / `elysia-*.js` / `avatar-canvas.js`：爱莉希雅默认漫游角色、真实 `.glb`/`.gltf`/`.vrm` 外部角色模型加载与骨骼动画驱动（支持拖放导入与本地缓存）。执行 `node verification/elysia-check.mjs` 可检查内置模型、动作与脚底接触。
+- `avatar.js` / `custom-avatar.js` / `assets/GLTFLoader.js` / `assets/MMDLoader.js` / `assets/TGALoader.js` / `assets/mmdparser.module.js` / `assets/avatar/` / `scripts/set-avatar.mjs`：爱莉希雅默认漫游角色与真实 3D 模型管线（完整支持 MMD `.pmx/.pmd/.zip/文件夹/.vmd` 与 `.glb/.gltf/.vrm` 导入、骨骼步态/跳跃/眨眼/发裙飘动及本地缓存）。执行 `node verification/elysia-check.mjs` 可检查内置模型、动作与脚底接触。
 - `walking-space.js` / `navigation-anchors.js`：导航和漫游共用的楼体、围墙、水面与桥面通行规则，以及入口前的落脚点和西门侧通道。路线依现有模型校验，入口坐标与路径不代表实地测绘。
 - `assets/`：原始校园 JSON、Three.js、OrbitControls 与按需加载的 Leaflet 依赖。
 - `index.html` / `viewer.css` / `main.js`：完整的本地查看界面。

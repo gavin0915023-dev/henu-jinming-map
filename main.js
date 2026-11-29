@@ -8,6 +8,7 @@ import { campusEntrances, campusWalkLinks } from './navigation-anchors.js';
 import { createMinimap } from './minimap.js';
 import { residences } from './dongyuan.js';
 import { tours, createTourController, DWELL } from './tour.js';
+import { collectDroppedFiles, isSupportedAvatarFile } from './custom-avatar.js';
 
 const $ = selector => document.querySelector(selector);
 const icons = {
@@ -1027,28 +1028,37 @@ function syncWalkHud() {
   const reticle = $('#fps-crosshair');
   reticle.classList.toggle('locked', locked);
   reticle.hidden = mode !== 'walk' || cam !== 'fps' || Boolean(activeView);
+  const customLabel = model?.getCustomAvatarLabel?.() || '';
+  stage.dataset.avatar = customLabel || 'default';
   if (mode === 'walk' && !activeView && !activeRoute) {
-    const customLabel = model?.getCustomAvatarLabel?.();
     const who = customLabel || '爱莉希雅「真我·人之律者」';
     $('#mode-note').textContent = cam === 'third' ? `第三人称 · ${who}` : `第一人称 · ${who}`;
   }
 }
-async function handleAvatarFile(file) {
-  if (!model || !file) return;
-  if (!/\.(glb|gltf|vrm)$/i.test(file.name)) {
-    notice('请选择 .glb / .gltf / .vrm 格式的三维角色模型');
+async function handleAvatarEntries(entries) {
+  if (!model || !entries?.length) return;
+  if (entries.length === 1 && /\.vmd$/i.test(entries[0].path)) {
+    const buf = entries[0].buffer ?? await entries[0].file.arrayBuffer();
+    const ok = await model.loadAvatarVmd(buf);
+    notice(ok ? `已加载 MMD 动作「${entries[0].path}」` : '请先导入 MMD (.pmx/.pmd/.zip) 角色模型后再拖入 .vmd 动作', 3600);
     return;
   }
-  notice(`正在加载三维角色「${file.name}」…`, 4000);
+  const hasModel = entries.some(e => isSupportedAvatarFile(e.path));
+  if (!hasModel) {
+    notice('请拖入或选择 .pmx/.pmd/.zip（含贴图压缩包或整个模型文件夹）或 .glb/.vrm 角色模型');
+    return;
+  }
+  const firstLabel = entries.find(e => /\.(pmx|pmd|glb|gltf|vrm|zip)$/i.test(e.path))?.path ?? entries[0].path;
+  notice(`正在加载三维角色「${firstLabel.split('/').pop()}」…`, 4500);
   try {
-    const label = await model.loadAvatarModel(file, file.name, true);
+    const label = await model.loadAvatarModel(entries, undefined, true);
     if (mode !== 'walk') setMode('walk');
     model.setWalkCamera('third');
     syncWalkHud();
-    notice(`已切换为「${label}」（已本地保存；右键点“导入模型”可恢复默认）`, 4200);
+    notice(`已切换为「${label}」（已本地保存；右键“导入模型”恢复默认）`, 4500);
   } catch (err) {
     console.warn('Custom avatar load failed', err);
-    notice('模型加载失败，请确认是有效的 .glb 或 .vrm 文件');
+    notice(err?.message || '模型加载失败，请确认是有效的 .pmx / .zip / .glb / .vrm 模型');
   }
 }
 $('#walk-model')?.addEventListener('click', () => $('#avatar-file')?.click());
@@ -1060,18 +1070,30 @@ $('#walk-model')?.addEventListener('contextmenu', async e => {
   notice('已恢复默认漫游角色', 2400);
 });
 $('#avatar-file')?.addEventListener('change', e => {
-  const file = e.target.files?.[0];
+  const files = [...(e.target.files ?? [])];
   e.target.value = '';
-  if (file) handleAvatarFile(file);
+  if (files.length) handleAvatarEntries(files.map(file => ({ path: file.webkitRelativePath || file.name, file })));
 });
-stage.addEventListener('dragover', e => {
-  if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+let dragDepth = 0;
+viewportEl.addEventListener('dragenter', e => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  dragDepth++;
+  stage.classList.add('drop-active');
 });
-stage.addEventListener('drop', e => {
-  const file = [...(e.dataTransfer?.files ?? [])].find(f => /\.(glb|gltf|vrm)$/i.test(f.name));
-  if (!file) return;
+viewportEl.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) stage.classList.remove('drop-active');
+});
+viewportEl.addEventListener('dragover', e => {
+  if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }
+});
+viewportEl.addEventListener('drop', async e => {
+  dragDepth = 0;
+  stage.classList.remove('drop-active');
+  if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
-  handleAvatarFile(file);
+  const entries = await collectDroppedFiles(e.dataTransfer);
+  if (entries.length) handleAvatarEntries(entries);
 });
 $('#walk-jump').onclick = () => {
   model?.jump();
@@ -1307,7 +1329,8 @@ try {
       walkingMap,
       onPickBuilding: handlePickBuilding,
       onWalkCamera: () => syncWalkHud(),
-      onPointerLock: () => syncWalkHud()
+      onPointerLock: () => syncWalkHud(),
+      onAvatarChange: () => syncWalkHud()
     }
   );
   syncWalkHud();
@@ -1333,8 +1356,11 @@ try {
   }
   if (mode === 'walk' && params.get('person') === 'third') { model.setWalkCamera('third'); syncWalkHud(); }
   const reqModel = params.get('model');
-  if (reqModel && /^[a-z0-9_./-]+\.(glb|gltf|vrm)$/i.test(reqModel) && !reqModel.includes('..')) {
-    model.loadAvatarModel(reqModel, reqModel.split('/').pop().replace(/\.\w+$/, '')).then(() => syncWalkHud()).catch(() => {});
+  const reqVmd = params.get('vmd');
+  const safeLocalPath = (p, re) => Boolean(p && re.test(p) && !p.includes('..') && !/^[a-z]+:/i.test(p) && !p.startsWith('//'));
+  if (safeLocalPath(reqModel, /\.(pmx|pmd|glb|gltf|vrm|zip)$/i)) {
+    const vmdUrl = safeLocalPath(reqVmd, /\.vmd$/i) ? reqVmd : null;
+    model.loadAvatarModel(reqModel, reqModel.split('/').pop().replace(/\.[^.]+$/, ''), false, { vmdUrl }).then(() => syncWalkHud()).catch(() => {});
   }
   model.setVisible(mode !== 'satellite');
   if (!requested && mode === 'model' && stage.dataset.renderer === 'canvas') $('#mode-note').textContent = '兼容模式 · 基础模型';

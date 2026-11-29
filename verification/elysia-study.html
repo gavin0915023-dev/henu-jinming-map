@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,">
 <title>爱莉希雅 · 漫游角色试镜</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#373647;color:#fcf6ff;font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif}
@@ -14,10 +14,10 @@ button[aria-pressed=true]{color:#372736;background:#efd5e8}small{font-size:12px;
 </style><main>
 <canvas id="stage" tabindex="0" aria-label="交互三维模型。拖动或用左右方向键旋转。"></canvas>
 <header><h1>爱莉希雅</h1><p>真我·人之律者　/　校园漫游试镜</p></header>
-<footer><small id="hint">拖动或按 ← → 环看 · 滚轮调整距离 · 支持直接拖入 .glb / .vrm 模型</small><nav aria-label="动作和视角">
+<footer><small id="hint">拖动或按 ← → 环看 · 滚轮调整距离 · 支持直接拖入 MMD (.pmx/.zip/整个文件夹) 或 .glb / .vrm</small><nav aria-label="动作和视角">
 <button data-pose="idle" aria-pressed="true">待机</button><button data-pose="walk" aria-pressed="false">走路</button><button data-pose="run" aria-pressed="false">跑步</button>
-<button id="zoom" aria-pressed="false">面部近看</button><button id="back">转到背面</button><button id="import">导入 .glb/.vrm</button><button id="play" aria-pressed="false">暂停</button>
-<input id="file" type="file" accept=".glb,.gltf,.vrm" hidden>
+<button id="zoom" aria-pressed="false">面部近看</button><button id="back">转到背面</button><button id="import">导入模型</button><button id="play" aria-pressed="false">暂停</button>
+<input id="file" type="file" accept=".pmx,.pmd,.glb,.gltf,.vrm,.zip,.vmd" multiple hidden>
 </nav></footer></main>
 <!-- import-map -->
 <script type="module">
@@ -25,7 +25,7 @@ import * as T from '../assets/three.module.min.js';
 import {createPlayerAvatar} from '../avatar.js';
 import {WALK_PACE,RUN_PACE} from '../elysia-motion.js';
 import {makeAvatarRasterizer} from '../avatar-canvas.js';
-import {loadCustomAvatar} from '../custom-avatar.js';
+import {loadCustomAvatar,collectDroppedFiles,packageAvatarFiles} from '../custom-avatar.js';
 const $=s=>document.querySelector(s),scene=new T.Scene(),camera=new T.PerspectiveCamera(31,1,.035,30);
 let canvas=$('#stage'),renderer,ctx;
 try{renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true});renderer.setClearColor(0,0);renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;}
@@ -44,23 +44,29 @@ function step(dt){
     jumpY:0,landDip:0,velY:0,grounded:true,sprinting:pose==='run',speed,distance:speed*dt,dt});
 }
 for(let i=0;i<198;i++)step(1/60);
-async function importFile(file){
-  if(!file||!renderer)return;
-  $('#hint').textContent='正在加载 '+file.name+'…';
+async function importEntries(entries){
+  if(!entries?.length||!renderer)return;
+  if(entries.length===1&&/\.vmd$/i.test(entries[0].path)&&actor?.loadVmd){
+    const buf=entries[0].buffer??await entries[0].file.arrayBuffer();
+    if(actor.loadVmd(buf)){$('#hint').textContent='已加载 MMD 动作：'+entries[0].path;paused=false;showPaused();dirty=true;}
+    return;
+  }
+  const primary=entries.find(e=>/\.(pmx|pmd|glb|gltf|vrm|zip)$/i.test(e.path))??entries[0];
+  $('#hint').textContent='正在加载 '+primary.path.split('/').pop()+'…';
   try{
-    const buf=await file.arrayBuffer();
-    const next=await loadCustomAvatar(buf,file.name.replace(/\.\w+$/,''));
+    const pkg=await packageAvatarFiles(entries);
+    const next=await loadCustomAvatar(pkg,pkg.name);
     scene.remove(actor.root);actor.dispose?.();
     actor=next;scene.add(actor.root);actor.setVisible(true);actor.setFirstPerson(false);
-    $('header p').textContent='自定义三维模型　/　'+file.name;
-    $('#hint').textContent='已加载 '+file.name+' · 拖动环看或切走路/跑步预览';
+    $('header p').textContent=(next.isMmd?'MMD 原版模型':'自定义三维模型')+'　/　'+next.label;
+    $('#hint').textContent='已加载 '+next.label+' · 拖动环看、切走路/跑步，或拖入 .vmd 动作';
     dirty=true;
-  }catch{ $('#hint').textContent='加载失败，请确认是有效的 .glb / .vrm 模型文件'; }
+  }catch(err){$('#hint').textContent=err?.message||'加载失败，请确认是有效的 .pmx/.zip/.glb/.vrm 模型';}
 }
 $('#import').onclick=()=>$('#file').click();
-$('#file').onchange=e=>{const f=e.target.files?.[0];e.target.value='';if(f)importFile(f);};
+$('#file').onchange=e=>{const list=[...(e.target.files??[])];e.target.value='';if(list.length)importEntries(list.map(file=>({path:file.webkitRelativePath||file.name,file})));};
 canvas.addEventListener('dragover',e=>{if(e.dataTransfer?.types?.includes('Files'))e.preventDefault();});
-canvas.addEventListener('drop',e=>{const f=[...(e.dataTransfer?.files??[])].find(x=>/\.(glb|gltf|vrm)$/i.test(x.name));if(f){e.preventDefault();importFile(f);}});
+canvas.addEventListener('drop',async e=>{if(!e.dataTransfer?.types?.includes('Files'))return;e.preventDefault();const entries=await collectDroppedFiles(e.dataTransfer);if(entries.length)importEntries(entries);});
 function size(){
   w=Math.max(1,canvas.clientWidth);h=Math.max(1,canvas.clientHeight);
   camera.aspect=w/h;camera.updateProjectionMatrix();

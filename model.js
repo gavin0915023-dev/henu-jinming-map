@@ -24,7 +24,7 @@ import { applyGroundSurfaceTextures } from './ground-surfaces.js';
 import { createPlayerAvatar } from './avatar.js';
 import { WALK_PACE, RUN_PACE } from './elysia-motion.js';
 import { setToonLighting } from './elysia-toon.js';
-import { loadCustomAvatar, loadCachedModel, saveCachedModel, clearCachedModel } from './custom-avatar.js';
+import { loadCustomAvatar, loadCachedModel, saveCachedModel, clearCachedModel, packageAvatarFiles } from './custom-avatar.js';
 
 const ground = 0;
 const extent = 1400;
@@ -527,7 +527,7 @@ function buildScene(scene, data, trees, anisotropy=1) {
 }
 
 export function createModel(stage,data,onFrame,options={}){
-  const {onPickBuilding,onWalkCamera,onPointerLock}=options;
+  const {onPickBuilding,onWalkCamera,onPointerLock,onAvatarChange}=options;
   const {data:prepared,solids:campusSolids,space}=options.walkingMap??prepareWalkingMap(data);
   data=prepared;
   const scene = new T.Scene();
@@ -853,18 +853,32 @@ export function createModel(stage,data,onFrame,options={}){
     if(avatar&&context)scene.add(avatar.root);
     customAvatarLabel=avatar?.isCustom?(avatar.label||'自定义模型'):'';
     if(walk.active){syncAvatar(0);lastView='';}
+    onAvatarChange?.(customAvatarLabel);
   }
-  async function loadAvatarModel(source,label='自定义角色',persist=false){
+  async function loadAvatarModel(source,label='自定义角色',persist=false,loadOpts={}){
     if(!context)throw new Error('需要 WebGL 才能加载自定义三维模型');
-    let payload=source;
+    let payload=source,resolvedLabel=label;
     if(typeof File!=='undefined'&&source instanceof File){
-      label=source.name.replace(/\.(glb|gltf|vrm)$/i,'')||label;
-      payload=await source.arrayBuffer();
-      if(persist)await saveCachedModel(label,payload.slice(0));
+      payload=await packageAvatarFiles([{path:source.webkitRelativePath||source.name,file:source}]);
+      resolvedLabel=payload.name||label;
+    }else if(Array.isArray(source)){
+      const entries=source.map(item=>item instanceof File?{path:item.webkitRelativePath||item.name,file:item}:item);
+      payload=await packageAvatarFiles(entries);
+      resolvedLabel=payload.name||label;
     }
-    const next=await loadCustomAvatar(payload,label);
+    const next=await loadCustomAvatar(payload,resolvedLabel,loadOpts);
+    if(persist&&payload&&typeof payload!=='string'){
+      const record=payload instanceof ArrayBuffer?{kind:'single',name:resolvedLabel,buffer:payload}:payload;
+      await saveCachedModel(record);
+    }
     swapAvatar(next);
-    return label;
+    return next.label||resolvedLabel;
+  }
+  async function loadAvatarVmd(buffer){
+    if(!avatar?.loadVmd)return false;
+    const ok=avatar.loadVmd(buffer);
+    if(ok){lastView='';avatarSettle=.7;}
+    return ok;
   }
   async function clearAvatarModel(){
     await clearCachedModel();
@@ -877,9 +891,26 @@ export function createModel(stage,data,onFrame,options={}){
     }
     if(context&&!cachedAvatarChecked){
       cachedAvatarChecked=true;
-      loadCachedModel().then(cached=>{
-        if(cached?.buffer&&!avatar?.isCustom)loadCustomAvatar(cached.buffer,cached.name).then(swapAvatar).catch(()=>{});
-      }).catch(()=>{});
+      (async()=>{
+        try{
+          const cached=await loadCachedModel();
+          if(cached&&!avatar?.isCustom){
+            const next=await loadCustomAvatar(cached,cached.name||'自定义角色');
+            if(!avatar?.isCustom)swapAvatar(next);else next.dispose?.();
+            return;
+          }
+          const res=await fetch('./assets/avatar/manifest.json',{cache:'no-cache'});
+          if(!res.ok)return;
+          const manifest=await res.json();
+          if(manifest?.model&&!avatar?.isCustom){
+            const base='./assets/avatar/';
+            const modelUrl=base+String(manifest.model).replace(/^\/+/,'');
+            const vmdUrl=manifest.vmd?base+String(manifest.vmd).replace(/^\/+/,'') : null;
+            const next=await loadCustomAvatar(modelUrl,manifest.label||'',{vmdUrl});
+            if(!avatar?.isCustom)swapAvatar(next);else next.dispose?.();
+          }
+        }catch{}
+      })();
     }
     if(!avatar){
       avatar=createPlayerAvatar({coarse:!context});
@@ -1321,7 +1352,8 @@ export function createModel(stage,data,onFrame,options={}){
       face();
       if(movedDist>.0001||!walk.grounded||walk.jumpY>0||Math.abs(walk.landDip)>.001||Math.abs(yawDiff)>.003||pitchMoved)avatarSettle=.7;
       else if(avatarSettle>0)avatarSettle=Math.max(0,avatarSettle-dt);
-      const idleTick=third&&!reducedWalkMotion.matches&&!document.hidden&&time-lastAvatarTick>=100;
+      const idleStep=avatar?.hasVmd?.()?16:avatar?.isCustom?33:100;
+      const idleTick=third&&!reducedWalkMotion.matches&&!document.hidden&&time-lastAvatarTick>=idleStep;
       avatarDirty=avatarSettle>0||idleTick;
       const animDist=Math.min(movedDist,dt*(walk.sprinting?4.6:2.6));
       if(avatarDirty){syncAvatar(avatarSettle>0?dt:Math.min(.13,(time-lastAvatarTick)/1000),animDist);lastAvatarTick=time;}
@@ -1377,7 +1409,7 @@ export function createModel(stage,data,onFrame,options={}){
       if(walk.cameraMode!=='third'||side){step(m,side);return;}
       stopRouteWalk(true);walk.tapMeters=T.MathUtils.clamp(walk.tapMeters+m,-5,5);
     },
-    jump,setWalkCamera,setFirstPersonHands,loadAvatarModel,clearAvatarModel,getCustomAvatarLabel(){return customAvatarLabel;},getWalkCamera(){return walk.cameraMode;},setPointerLock,isPointerLocked(){return document.pointerLockElement===stage;},
+    jump,setWalkCamera,setFirstPersonHands,loadAvatarModel,loadAvatarVmd,clearAvatarModel,getCustomAvatarLabel(){return customAvatarLabel;},getWalkCamera(){return walk.cameraMode;},setPointerLock,isPointerLocked(){return document.pointerLockElement===stage;},
     routeStartPose,startRouteWalk,stopRouteWalk,isRouteWalking(){return Boolean(routeAuto);},
     setLighting,setWaterMotion(on){waterMotion=Boolean(on);lastView='';},
     // dir: forward/back drive (-1..1); turn: yaw rate (-1..1) for the touch joystick.
