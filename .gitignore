@@ -1,3 +1,5 @@
 verification/*.png
 verification/references/
 verification/research-browser.mjs
+.campus-guard/
+campus-offline.html

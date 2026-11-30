@@ -390,6 +390,25 @@ export function cumulativeDistances(points){
   return routeLengths.get(points);
 }
 
+// Integrate active time along each segment. Sweep short intervals (including
+// the exact corner) so a slow frame neither loses its time nor skips a fence.
+export function advanceRouteWalk(route,from,elapsed,clear){
+  const seconds=Math.min(.5,Math.max(0,elapsed)),{points,cum}=route;
+  let left=seconds*route.speed,point=from,status='moving';
+  while(left>1e-8&&route.segment<points.length-1){
+    const i=route.segment,end=cum[i+1],available=end-route.dist;
+    if(available<=1e-8){route.dist=end;route.segment++;continue;}
+    const distance=Math.min(end,route.dist+Math.min(left,.7));
+    const u=(distance-cum[i])/(end-cum[i]),a=points[i],b=points[i+1];
+    const next=distance===end?b:[a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u];
+    if(!clear(point,next)){status='blocked';break;}
+    point=next;left-=distance-route.dist;route.dist=distance;
+    if(distance===end)route.segment++;
+  }
+  if(status!=='blocked'&&route.dist>=route.total-1e-6)status='arrived';
+  return {point,status,seconds};
+}
+
 // Project a walking pose onto a planned polyline to drive live turn guidance and progress.
 export function routeProgress(points, x, z, yaw = 0, clear=freeSpace.clear) {
   if (!points || points.length < 2) return null;

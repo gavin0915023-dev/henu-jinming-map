@@ -9,11 +9,12 @@ import { addWestGate } from './west-gate.js';
 import { avenueTrees, avenueHedgeRuns } from './avenue.js';
 import { entryGap, putFieldTrees, bridgeDeck } from './field-ground.js';
 import { bounds, contains, prepareWalkingMap } from './walking-space.js';
-import { cumulativeDistances, routeProgress } from './routing.js';
+import { advanceRouteWalk, cumulativeDistances, routeProgress } from './routing.js';
 import {groundGuide,bridgeApproaches,bridgeRideStart} from './campus-path.js';
 import {createCampusLife,periodStart,clockLabel,minutesPerSecond} from './campus-life.js';
 import {bicycle,trafficHit} from './campus-bike.js';
 import {campusActors} from './campus-visuals.js';
+import {createFrameAssertions} from './render-assertions.js';
 import { buildingSolids, hallId } from './wenfu.js';
 import { steppedIds } from './landmark-wings.js';
 import {photoFrontIds,softwarePillarPlaque} from './photo-fronts.js';
@@ -31,7 +32,7 @@ import { setToonLighting } from './elysia-toon.js';
 import { loadCustomAvatar, loadCachedModel, saveCachedModel, clearCachedModel, packageAvatarFiles } from './custom-avatar.js';
 
 const ground = 0;
-const extent = 1400;
+const extent = 1400,groundExtent=2550;
 const homeOffset = new T.Vector3(-600, 1150, 1050);
 const palette = {
   library: ['#c8bea7','#e5ddca'],
@@ -418,7 +419,7 @@ function buildScene(scene, data, trees, anisotropy=1) {
     const letters=new T.Mesh(new T.PlaneGeometry(4.3,11.5),new T.MeshStandardMaterial({map,alphaTest:.25,roughness:.63}));
     letters.position.set(-8,13.8,-190.40);letters.name='Computer college entrance lettering';scene.add(letters);
   }
-  const holes=hasMarco(data)?[marcoHole()]:[],extent=2550;
+  const holes=hasMarco(data)?[marcoHole()]:[],extent=groundExtent;
   const baseGeo=groundShape([[-extent,-extent],[extent,-extent],[extent,extent],[-extent,extent]],holes);
   const uv=baseGeo.getAttribute('uv');
   for(let i=0;i<uv.count;i++)uv.setXY(i,.5+uv.getX(i)/(2*extent),.5+uv.getY(i)/(2*extent));
@@ -586,6 +587,8 @@ export function createModel(stage,data,onFrame,options={}){
   controls.screenSpacePanning=false;
   controls.minDistance=28;
   controls.maxDistance=2900;
+  const frameGuard=options.assertFrames?createFrameAssertions({walkExtent:extent,groundExtent,orbitReach:controls.maxDistance,
+    onSample(sample){stage.dataset.checkedFrame=JSON.stringify(sample);}}):null;
   controls.minPolarAngle=.02;
   controls.maxPolarAngle=Math.PI*.48;
   const direction=new T.Vector3(), projection=new T.Vector3(), raycaster=new T.Raycaster(), ndc=new T.Vector2();
@@ -1111,7 +1114,7 @@ export function createModel(stage,data,onFrame,options={}){
       updateShadowFrustum(true);
       face();
     }
-    routeAuto={points,cum,total,dist,segment,speed,onState,onArrive,onBlocked};
+    routeAuto={points,cum,total,dist,segment,speed,onState,onArrive,onBlocked,lastTime:performance.now()};
     onState?.(true);
     lastView='';
     return true;
@@ -1267,7 +1270,7 @@ export function createModel(stage,data,onFrame,options={}){
   window.addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
   const releaseDrive=()=>{keys.clear();walkDrive=0;walkTurn=0;walk.tapMeters=0;bikePedal=bikeBrake=pedalPulse=brakePulse=0;};
   stage.addEventListener('blur',releaseDrive);window.addEventListener('blur',releaseDrive);
-  document.addEventListener('visibilitychange',()=>{lifeLast=null;if(document.hidden)releaseDrive();});
+  document.addEventListener('visibilitychange',()=>{lifeLast=null;if(routeAuto)routeAuto.lastTime=null;if(document.hidden)releaseDrive();});
   stage.addEventListener('wheel',e=>{
     if(walk.active){e.preventDefault();zoom(e.deltaY<0?1:-1);}
     else {tween=null;controls.autoRotate=false;}
@@ -1313,12 +1316,14 @@ export function createModel(stage,data,onFrame,options={}){
     };
   }
   function frame(time){
+    if(frameGuard?.failed)return;
     const elapsedFrame=Math.max(0,(time-last)/1000),dt=Math.min(.05,elapsedFrame);
     last=time;
-    if(!visible||contextLost||document.hidden){lifeLast=null;return;}
+    if(!visible||contextLost||document.hidden){lifeLast=null;if(routeAuto)routeAuto.lastTime=null;return;}
     let avatarDirty=false,bikeDirty=false;
     if(walk.active){
       const prevX=walk.position.x, prevZ=walk.position.z;
+      let motionSeconds=dt;
       const has=(a,b)=>keys.has(a)||keys.has(b);
       let move=Number(has('w','arrowup'))-Number(has('s','arrowdown'))+walkDrive;
       let side=Number(has('d','arrowright'))-Number(has('a','arrowleft'));
@@ -1353,25 +1358,24 @@ export function createModel(stage,data,onFrame,options={}){
       }else if(routeAuto){
         routeAuto.requestedSpeed??=routeAuto.speed;
         routeAuto.speed=third?Math.min(18,routeAuto.requestedSpeed):routeAuto.requestedSpeed;
-        const {points,cum,total,speed}=routeAuto;
-        // Finish the current segment before turning. Each movement is checked;
-        // even a narrow fence stops the walk without advancing its progress.
-        const stop=cum[routeAuto.segment+1],nextDist=Math.min(stop,routeAuto.dist+dt*speed);
-        const next=samplePolyline(points,cum,nextDist),[nx,nz]=next;
-        if(!space.clear([prevX,prevZ],next)||(hasStand&&!canStepOnStand(prevX,prevZ,nx,nz))){
+        const {points,cum,total,lastTime}=routeAuto;
+        const advance=advanceRouteWalk(routeAuto,[prevX,prevZ],(time-(lastTime??time))/1000,
+          (a,b)=>space.clear(a,b)&&(!hasStand||canStepOnStand(...a,...b)));
+        routeAuto.lastTime=time;motionSeconds=advance.seconds;
+        const [nx,nz]=advance.point,nextDist=routeAuto.dist;
+        walk.position.set(nx,eye(nx,nz),nz);
+        updateShadowFrustum(false);
+        if(advance.status==='blocked'){
           const cb=routeAuto.onBlocked;stopRouteWalk(true);cb?.();
         }else{
-          routeAuto.dist=nextDist;
-          walk.position.set(nx,eye(nx,nz),nz);
-          updateShadowFrustum(false);
-          if(nextDist>=total-1e-6){
+          if(advance.status==='arrived'){
             const cb=routeAuto.onArrive;stopRouteWalk(true);cb?.();
-          }else if(nextDist===stop)routeAuto.segment++;
+          }
           const [lx,lz]=samplePolyline(points,cum,Math.min(total,nextDist+14));
           if(Math.hypot(lx-walk.position.x,lz-walk.position.z)>.5){
             const targetYaw=Math.atan2(lx-walk.position.x,-(lz-walk.position.z));
             const diff=Math.atan2(Math.sin(targetYaw-walk.yaw),Math.cos(targetYaw-walk.yaw));
-            walk.yaw+=diff*Math.min(1,dt*6.5);
+            walk.yaw+=diff*Math.min(1,motionSeconds*6.5);
           }
           walk.pitch+=(-.01-walk.pitch)*Math.min(1,dt*3.5);
         }
@@ -1417,7 +1421,7 @@ export function createModel(stage,data,onFrame,options={}){
 
       // Compute real ground speed for stride head-bob, sprint FOV kick & avatar limb cycles.
       const movedDist=Math.hypot(walk.position.x-prevX,walk.position.z-prevZ);
-      const instSpeed=dt>1e-4?movedDist/dt:0;
+      const instSpeed=motionSeconds>1e-4?movedDist/motionSeconds:0;
       walk.speed+=(instSpeed-walk.speed)*Math.min(1,dt*14);
       walk.sprinting=third?Boolean(keys.has('shift')&&instSpeed>10):Boolean(!routeAuto&&keys.has('shift')&&instSpeed>18);
       const moving=instSpeed>.4;
@@ -1492,6 +1496,8 @@ export function createModel(stage,data,onFrame,options={}){
     }
     const cameraMoved=view!==lastView;
     lastView=view;
+    if(frameGuard)frameGuard.inspect({camera,scene,time,mode:riding?'bike':walk.active?walk.cameraMode:'orbit',
+      renderer:stage.dataset.renderer,width:size.w,height:size.h});
     renderer.render(scene,camera);
     if(cameraMoved||avatarDirty){
       const bearing=walk.active?-walk.yaw:Math.atan2(camera.position.x-controls.target.x,camera.position.z-controls.target.z);

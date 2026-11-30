@@ -533,6 +533,7 @@ function setMode(next, pose, item = null) {
   const prevMode = mode;
   const prev3dView = prevMode !== 'satellite' && model ? model.getView() : null;
   mode = next;
+  syncWalkSheet(prevMode,mode);
   markView(item);
   document.querySelectorAll('[data-mode]').forEach(b => {
     b.classList.toggle('active', b.dataset.mode === mode);
@@ -599,7 +600,6 @@ function setMode(next, pose, item = null) {
   }
 
   if (mode === 'walk') {
-    if(matchMedia('(max-width:760px)').matches)setSheetCollapsed(true);
     model.enterWalk(...(pose ?? (active ?? places[0]).walk));
     const v = model.getView();
     minimap?.update({ x: v.x, z: v.z, yaw: v.yaw });
@@ -959,7 +959,18 @@ search.addEventListener('keydown', e => {
 });
 /* Mobile collapsible & draggable bottom sheet drawer */
 const sidebarEl = $('.sidebar'), sheetToggle = $('#sheet-toggle');
-function setSheetCollapsed(collapsed) {
+let sheetBeforeWalk=null;
+function syncWalkSheet(prev,next){
+  if(prev!=='walk'&&next==='walk'&&matchMedia('(max-width:760px)').matches){
+    sheetBeforeWalk=sidebarEl.classList.contains('collapsed');
+    setSheetCollapsed(true,true);
+  }else if(prev==='walk'&&next!=='walk'&&sheetBeforeWalk!==null){
+    setSheetCollapsed(sheetBeforeWalk);
+  }
+}
+function setSheetCollapsed(collapsed,enteringWalk=false) {
+  // Only undo an automatic collapse. The user's tap, swipe or search takes precedence.
+  if(!enteringWalk)sheetBeforeWalk=null;
   sidebarEl.classList.toggle('collapsed', collapsed);
   sidebarEl.dataset.sheet = collapsed ? 'collapsed' : 'expanded';
   sheetToggle.setAttribute('aria-expanded', String(!collapsed));
@@ -1383,7 +1394,7 @@ try {
     campus,
     (...args) => { if (mode !== 'satellite') updateLabels(...args); },
     {
-      walkingMap,router,
+      walkingMap,router,assertFrames:params.get('assertFrames')==='1',
       onPeriod:name=>applyLighting(name,true),
       onClock:(time,p)=>{$('#campus-time').textContent=time;$('#life-note').textContent=lifeNotes[p];
         $('#life-visit').textContent=({morning:'看上课人流',noon:'看午餐人流',sunset:'去操场看慢跑',night:'看夜间校园'})[p]+' →';},

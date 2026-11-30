@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,10 +8,11 @@ import { serve } from '../server.mjs';
 import { fieldViews } from '../field-views.js';
 import { createCampusRouter } from '../routing.js';
 
-const output = dirname(fileURLToPath(import.meta.url));
+const output = process.env.CAMPUS_VERIFY_OUTPUT?resolve(process.env.CAMPUS_VERIFY_OUTPUT):dirname(fileURLToPath(import.meta.url));
+await mkdir(output,{recursive:true});
 const deployedSatellite = process.env.CHECK_SATELLITE === 'deployed';
 const satelliteUrl = 'https://gavin0915023-dev.github.io/henu-jinming-map/';
-const browsers = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].filter(Boolean);
+const browsers = [process.env.CHROME_PATH, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/google-chrome','/usr/bin/chromium'].filter(Boolean);
 let browserPath;
 for (const candidate of browsers) {
   try { await access(candidate); browserPath = candidate; break; } catch {}
@@ -24,7 +25,7 @@ console.log(`Checking local server ${url}`);
 assert.equal((await fetch(url, { signal: AbortSignal.timeout(5000) })).status, 200);
 const temporaryRoot = resolve(tmpdir());
 const profile = await mkdtemp(join(temporaryRoot, 'campus-refined-browser-'));
-const browser = spawn(browserPath, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--remote-debugging-port=0', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', `--user-data-dir=${profile}`, '--window-size=1440,1000', 'about:blank'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+const browser = spawn(browserPath, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--remote-debugging-port=0', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', `--user-data-dir=${profile}`, '--window-size=1440,1000', 'about:blank'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
 let log = '';
 browser.stderr.on('data', chunk => { log += chunk.toString(); });
 console.log('Launching headless browser');
@@ -91,6 +92,10 @@ try {
     }
   });
   function call(method, params = {}) {
+    // Keep the CSS viewport, hit targets and real GPU programs. The local
+    // regression runner needs fewer backing pixels than the reference gallery.
+    if(process.env.CAMPUS_GUARD_UI==='1'&&method==='Emulation.setDeviceMetricsOverride'&&!params.mobile)
+      params={...params,deviceScaleFactor:.7};
     return new Promise((resolve, reject) => {
       const id = ++nextId;
       const timeout=setTimeout(()=>{pending.delete(id);reject(Error(`CDP timeout: ${method}`));},60000);
@@ -203,7 +208,17 @@ try {
       const distance=Number($('#route-summary').textContent.match(/步行约 ([0-9]+) 米/)?.[1]);
       return $('#route-from').value==='__current__'&&distance>8&&distance<40&&$('#route-bar').dataset.auto==='true';
     })()`));
-    await until(()=>evaluate("document.querySelector('#route-bar').dataset.auto==='false' && document.querySelector('#route-nav').dataset.arrived==='true'"),'Auto-walk reached the Software College doorway',55000);
+    let lastObserved=-Infinity;
+    await until(async()=>{
+      const state=await evaluate(`(()=>{
+        const nav=document.querySelector('#route-nav').dataset;
+        return {auto:document.querySelector('#route-bar').dataset.auto,arrived:nav.arrived,
+          metres:Number(nav.remaining),offCourse:nav.offCourse,notice:document.querySelector('#notice').textContent};
+      })()`);
+      if(Date.now()-lastObserved>4000){console.log('Software College approach:',JSON.stringify(state));lastObserved=Date.now();}
+      if(state.auto==='false'&&state.arrived!=='true')throw Error('Auto-walk stopped short: '+JSON.stringify(state));
+      return state.auto==='false'&&state.arrived==='true';
+    },'Auto-walk reached the Software College doorway',55000);
     await settle();
     await evaluate("document.querySelector('#share').click()");
     check('Auto-walk stops outside the Software College and shares the reached position',await evaluate(`(()=>{
@@ -284,6 +299,7 @@ try {
     await capture('trees');
   }
   await call('Page.enable');
+  await call('Page.bringToFront');
   await call('Runtime.enable');
   await call('Log.enable');
   await call('Runtime.addBinding', {name:'__verifyProgramLink'});
@@ -309,7 +325,12 @@ try {
   await call('Network.enable');
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-  if(process.env.TREE_STUDY==='1'){
+  if(process.env.CAMPUS_VERIFY_CASE==='software-route'){
+    await call('Page.navigate',{url});
+    await until(()=>evaluate("document.querySelector('#stage')?.dataset.ready==='true'"),'Model ready');
+    await softwareWalkingRoute();
+    check('No browser or shader errors during the focused route',failures.length===0&&linkedPrograms>0&&shaderErrors.size===0);
+  }else if(process.env.TREE_STUDY==='1'){
     await treeStudy();
   }else if(deployedSatellite){
     await call('Page.navigate',{url:satelliteUrl+'?view=stadium-field'});
@@ -872,7 +893,7 @@ try {
 } finally {
   socket?.close();
   browser.kill();
-  await new Promise(resolve => server.close(resolve));
+  await new Promise(resolve => {server.close(resolve);server.closeAllConnections();});
   await pause(600);
   // The absolute deletion target must be the unique directory created above, inside the OS temp directory.
   const verified = resolve(profile);
