@@ -15,6 +15,7 @@ export const campusEntrances={
   civil:[-124.5,282],
   zeng:[-332,376],
   dorm17:[-386,431.4],
+  'b-712688860':[158.9,436.2], // 学十二公寓，楼南已有道路的中线
   clinic:[-461.5,604],
   jiaoyuan:[-273,437],
   beiyuan:[317,-407],

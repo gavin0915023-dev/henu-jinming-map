@@ -24,6 +24,7 @@
         <span><strong>金明校园</strong><small>河南大学 · 三维漫游</small></span>
       </a>
       <div class="sidebar-intro"><span class="eyebrow">CAMPUS EXPLORER</span><h1>走近校园的每一处</h1><p>从全景俯瞰，到林荫道上的漫步。</p><button type="button" class="tour-cta" data-open-tour><span data-icon="play" aria-hidden="true"></span><span><b>校园主题云游</b><small>3 条故事路线 · 自动运镜解说</small></span></button></div>
+      <button type="button" id="class-trip" class="class-trip" disabled><span data-icon="route"></span><span><b>上课路线</b><small>学十二公寓 → 综合教学楼</small></span><i aria-hidden="true">↗</i></button>
       <label class="search-box" for="search"><span data-icon="search"></span><input id="search" type="search" placeholder="搜索全校楼宇、宿舍、道路" autocomplete="off"><kbd>/</kbd></label>
       <div class="category-tabs" role="tablist" aria-label="地点分类">
         <button type="button" role="tab" class="active" data-cat="featured" aria-selected="true">重点</button>
@@ -60,7 +61,7 @@
         <button type="button" id="share" class="icon-button" title="复制当前视角链接" aria-label="复制当前视角链接" data-icon="share"></button>
         <button type="button" id="fullscreen" class="icon-button" title="全屏" aria-label="切换全屏" data-icon="expand"></button>
       </div>
-      <div id="env-panel" class="env-panel" role="region" aria-label="光照与水面设置" hidden>
+      <div id="env-panel" class="env-panel" role="region" aria-label="光照与校园活动" hidden>
         <div class="env-title">时段光照</div>
         <div class="env-presets" role="group" aria-label="时段预设">
           <button type="button" data-light="morning" aria-pressed="false">清晨</button>
@@ -69,6 +70,13 @@
           <button type="button" data-light="night" aria-pressed="false">夜景</button>
         </div>
         <label class="env-toggle"><input type="checkbox" id="water-motion" checked><span>湖面微风水波</span></label>
+        <div class="campus-time"><span>校园模拟时间</span><strong id="campus-time">12:00</strong></div>
+        <label class="env-toggle"><input type="checkbox" id="campus-clock" checked><span>昼夜流转 · 每 4 秒过 1 分钟</span></label>
+        <label class="env-toggle"><input type="checkbox" id="campus-life" checked><span>行人与巡回校巴</span></label>
+        <small id="life-note" class="life-note">午餐时段 · 前往食堂</small>
+        <div class="life-visits"><button type="button" id="life-visit" class="life-visit">看午餐人流 →</button>
+          <button type="button" id="bus-visit" class="life-visit">看巡回校巴 →</button>
+          <button type="button" id="bridge-ride" class="life-visit">九章路桥试骑 →</button></div>
       </div>
       <div id="route-bar" class="route-bar" role="region" aria-label="校内步行导航" data-auto="false" hidden>
         <div class="route-row">
@@ -102,6 +110,9 @@
       </article>
       <div id="joystick" class="joystick" role="application" aria-label="单手摇杆：上下推动前进后退，左右推动转向" hidden><span class="joystick-knob"></span></div>
       <div id="street-help" class="street-help" role="group" aria-label="漫游操控" hidden>
+        <div class="ride-row"><button type="button" id="walk-bike" aria-pressed="false">骑共享单车</button><output id="bike-info" hidden>0 km/h · 停稳</output></div>
+        <span class="ride-hint" hidden>W 踩踏 · A / D 转把 · S / 空格刹车 · B 下车</span>
+        <span class="ride-touch-hint">摇杆转向 · 按住踩踏加速，松开滑行</span>
         <span class="walk-key-hint"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · <kbd>Shift</kbd> 疾跑 · <kbd>Space</kbd> 跳跃 · <kbd>V</kbd> 切换人称 · <kbd>F</kbd> 鼠标锁定</span>
         <span class="walk-touch-hint">滑动环顾 · 摇杆移动 · 点按跳跃 / 切视角</span>
         <div><button type="button" id="walk-back" aria-label="后退五米">后退</button><button type="button" id="walk-forward" aria-label="前进五米">前进</button><button type="button" id="walk-jump" aria-label="跳跃">跳跃</button><button type="button" id="walk-cam" aria-pressed="false" aria-label="切换第一人称与第三人称视角">第三人称</button><button type="button" id="walk-model" title="导入 MMD (.pmx/.pmd/.zip) 或 .glb/.vrm 角色模型（可直接拖入压缩包或整个文件夹；右键恢复默认）" aria-label="导入自定义三维角色模型">导入模型</button><button type="button" id="walk-fps" aria-pressed="false" aria-label="切换鼠标锁定自由视角">FPS 锁定</button><button type="button" id="map-photos">实景参考</button><input type="file" id="avatar-file" accept=".pmx,.pmd,.glb,.gltf,.vrm,.zip,.vmd" multiple hidden></div>

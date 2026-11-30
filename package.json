@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "verify": "node verification/verify.mjs"
+    "verify": "node verification/verify.mjs",
+    "verify:life": "node verification/campus-life-check.mjs",
+    "verify:life:browser": "node verification/campus-life-browser.mjs webgl && node verification/campus-life-browser.mjs canvas"
   }
 }

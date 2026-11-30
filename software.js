@@ -12,6 +12,9 @@ import { hasMarco,isMarcoRing,marcoHole,surveyedCourtPlan } from './campus-commo
 import { westGatePlacement } from './west-gate.js';
 import { avenueHedgeRuns } from './avenue.js';
 import { bridgeDeck } from './field-ground.js';
+import {bridgeApproaches} from './campus-path.js';
+import {arrowFace,personPose} from './campus-visuals.js';
+import {streetLamps} from './campus-lamps.js';
 import { runningTracks,inset } from './running-tracks.js';
 import { teachingWingEdge } from './teaching-courts.js';
 
@@ -49,7 +52,8 @@ export function softwareRenderer(data,palette,trees,inside){
   const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d',{alpha:false});
   const matrix=new Matrix4();
   const floor=[], shadows=[], objects=[];
-  let width=1,height=1,dpr=1,previous='',lighting='noon',routeFaces=[],actor=null,actorVersion=0;
+  let width=1,height=1,dpr=1,previous='',lighting='noon',routeFaces=[],overviewFaces=[],actor=null,actorVersion=0;
+  let life=null,guides=[],terrain=()=>.75,bike=null,dynamicVersion=0,walking=false;
   const renderActor=makeAvatarRasterizer(),actorCanvas=document.createElement('canvas');
   const actorContext=actorCanvas.getContext('2d');
   function surface(points,y,color,holes=[]){
@@ -124,6 +128,7 @@ export function softwareRenderer(data,palette,trees,inside){
   const sides=data.field.bridge.sides;
   if(sides.length){
     surface(bridgeDeck(data.field),1.055,'#b6afa4');
+    for(const {face} of bridgeApproaches(bridgeDeck(data.field)))floor.push([face,'#aaa092']);
     for(const [s,t] of sides){
       const length=Math.hypot(t[0]-s[0],t[1]-s[1]),bays=Math.max(1,Math.round(length/1.9));
       const v=(f,y)=>[s[0]+(t[0]-s[0])*f,y,s[1]+(t[1]-s[1])*f];
@@ -240,6 +245,7 @@ export function softwareRenderer(data,palette,trees,inside){
       colors:summer?['#405e40','#627f4a']:style.tones[i],mirror:Math.cos(yaw)>=0?1:-1,rx:scaleX,rz:scaleZ,cos:Math.cos(yaw),sin:Math.sin(yaw)}});
   }
 
+  for(const l of streetLamps(data))objects.push({center:[l.x,2.9,l.z],lamp:l});
   let cam, m;
   function point([x,y,z]){
     return [m[0]*x+m[4]*y+m[8]*z+m[12],m[1]*x+m[5]*y+m[9]*z+m[13],m[3]*x+m[7]*y+m[11]*z+m[15]];
@@ -369,18 +375,99 @@ export function softwareRenderer(data,palette,trees,inside){
     if(cam.position.y>obj.height)path(obj.top,obj.roof,'#7c806d80');
     else if(obj.soffit&&cam.position.y<obj.soffit[0][1])path(obj.soffit,'#676057');
   }
+  function screen(p){
+    const [x,y,w]=point(p);return w>.18?[(.5+x/(2*w))*width,(.5-y/(2*w))*height]:null;
+  }
+  function stroke(a,b,widthPx,color){
+    const p=screen(a),q=screen(b);if(!p||!q)return;
+    ctx.lineWidth=Math.max(.55,widthPx);ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(...p);ctx.lineTo(...q);ctx.stroke();
+  }
+  function bulb(l,w){
+    if(w<.5)return;
+    const u=height*cam.projectionMatrix.elements[5]/(2*w),p=[l.x,5.5,l.z],q=[l.x-l.nx*1.05,5.44,l.z-l.nz*1.05];
+    if(u*5<1.2)return;
+    stroke([l.x,.75,l.z],p,.13*u,'#58685f');stroke(p,q,.15*u,'#58685f');
+    if(lighting!=='night'&&lighting!=='sunset')return;
+    const xy=screen(q);if(!xy)return;
+    const r=Math.min(30,Math.max(1.6,u*.82)),g=ctx.createRadialGradient(...xy,0,...xy,r);
+    g.addColorStop(0,'#fff4c8');g.addColorStop(.25,'#ffe3a0bd');g.addColorStop(1,'#ffdf8900');
+    ctx.fillStyle=g;ctx.fillRect(xy[0]-r,xy[1]-r,r*2,r*2);
+  }
+  function drawAgent(a,w){
+    if(w<=.4)return;
+    const y=terrain(a.x,a.z),c=Math.cos(a.yaw),s=Math.sin(a.yaw),scale=a.scale??1;
+    const v=(x,h,z)=>[a.x+(x*c-z*s)*scale,y+h*scale,a.z+(x*s+z*c)*scale];
+    const u=height*cam.projectionMatrix.elements[5]*scale/(2*w);
+    const shadow=(rx,rz)=>path(Array.from({length:14},(_,i)=>{const t=i*Math.PI/7;return v(rx*Math.cos(t),.02,rz*Math.sin(t));}),'#2a342c44');
+    if(a.kind==='person'){
+      const {sides,bob,jog}=personPose(a),p=screen(v(0,1.17+bob,0)),h=screen(v(0,1.66+bob,jog?-.07:0));
+      if(!p||!h||u<.4)return;
+      shadow(.37,.31);ctx.lineCap='round';
+      const joint=(s,q)=>v(s,q[0]+bob,q[1]);
+      for(const {s,hip,knee,foot,shoulder,elbow,hand} of sides){
+        stroke(joint(s*.095,hip),joint(s*.095,knee),u*.15,'#424c55');
+        stroke(joint(s*.095,knee),joint(s*.095,foot),u*.12,jog?a.skin:'#4d5969');
+        stroke(joint(s*.095,foot),joint(s*.095,[foot[0]-.012,foot[1]-.116]),u*.10,'#eee4cc');
+        stroke(joint(s*.213,shoulder),joint(s*.222,elbow),u*.12,a.shirt);
+        stroke(joint(s*.222,elbow),joint(s*.222,hand),u*.087,a.skin);
+      }
+      ctx.fillStyle=a.shirt;ctx.beginPath();ctx.ellipse(...p,Math.max(.7,.22*u),Math.max(.9,.33*u),0,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle=a.skin;ctx.beginPath();ctx.arc(...h,Math.max(.6,.148*u),0,Math.PI*2);ctx.fill();
+      ctx.fillStyle='#443d3b';ctx.beginPath();ctx.arc(h[0],h[1]-.035*u,Math.max(.6,.144*u),Math.PI,Math.PI*2);ctx.fill();ctx.lineCap='butt';
+    }else{
+      shadow(1.28,2.95);
+      const faces=[],face=(corners,col)=>{const points=corners.map(p=>v(...p));faces.push([points.reduce((n,p)=>n+point(p)[2],0)/points.length,points,col]);};
+      for(const sign of [-1,1]){
+        const x=sign*1.02,z=sign*2.62;
+        face([[x,.47,-2.62],[x,1.57,-2.62],[x,1.57,2.62],[x,.47,2.62]],a.paint);
+        face([[x,1.57,-2.62],[x,2.36,-2.62],[x,2.36,2.62],[x,1.57,2.62]],'#d8decf');
+        face([[x*1.018,1.46,-2.54],[x*1.018,1.55,-2.54],[x*1.018,1.55,2.54],[x*1.018,1.46,2.54]],'#e7c987');
+        face([[x*1.024,.99,-.3],[x*1.024,1.34,-.3],[x*1.024,1.34,1.3],[x*1.024,.99,1.3]],'#e7e6ca');
+        for(const k of [-1.77,-.60,.57,1.74])face([[x*1.012,1.66,k-.49],[x*1.012,2.19,k-.49],[x*1.012,2.19,k+.49],[x*1.012,1.66,k+.49]],'#3c5661');
+        face([[-1,.47,z],[1,.47,z],[1,2.33,z],[-1,2.33,z]],a.paint);
+        face([[-.85,1.59,z*1.007],[.85,1.59,z*1.007],[.85,2.20,z*1.007],[-.85,2.20,z*1.007]],'#304b56');
+        for(const k of [-.68,.68])face([[k-.12,.83,z*1.01],[k+.12,.83,z*1.01],[k+.12,.99,z*1.01],[k-.12,.99,z*1.01]],sign<0?'#ffe4a0':'#b85e50');
+        for(const k of [-1.62,1.62])for(const [r,offset,col] of [[.40,1.04,'#30393b'],[.18,1.065,'#afc0c0']])
+          face(Array.from({length:12},(_,i)=>[x*offset,.405+r*Math.sin(i*Math.PI/6),k+r*Math.cos(i*Math.PI/6)]),col);
+      }
+      face([[-1,2.36,-2.62],[1,2.36,-2.62],[1,2.36,2.62],[-1,2.36,2.62]],'#eee7cc');
+      faces.sort((a,b)=>b[0]-a[0]);for(const [,p,c] of faces)path(p,c);
+    }
+  }
+  function cockpit(b){
+    // Project the grips, basket and stem in world space like the WebGL bicycle.
+    const ang=b.yaw+b.steer,c=Math.cos(ang),s=Math.sin(ang),fx=b.x+.54*Math.sin(b.yaw),fz=b.z-.54*Math.cos(b.yaw);
+    const v=(x,y,z)=>[fx+x*c-z*s,b.y+y+b.pitch*(-z+.54),fz+x*s+z*c];
+    const seg=(a,p,w,col)=>stroke(v(...a),v(...p),w*height*.0014,col);
+    for(const side of [-1,1]){
+      seg([side*.30,.97,-.48],[side*.30,.97,-.24],2,'#354942');seg([side*.30,.97,-.48],[side*.23,.80,-.34],2,'#354942');
+      seg([0,1.12,-.09],[side*.29,1.16,-.17],9,'#aebfbc');seg([side*.29,1.16,-.17],[side*.38,1.17,-.11],12,'#263335');
+    }
+    for(const z of [-.48,-.24])seg([-.30,.97,z],[.30,.97,z],2.5,'#354942');
+    seg([0,.77,.02],[0,1.12,-.09],11,'#27948b');
+  }
   return {
     domElement:canvas,
     setPixelRatio(value){dpr=Math.min(value,1.45);},
     setSize(w,h){width=w;height=h;canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);previous='';},
     setLighting(name){lighting=name;previous='';},
-    setRoute(points){routeFaces=points&&points.length>1?ribbon(points,2.2,1.2):[];previous='';},
+    setRoute(points,ground){
+      routeFaces=[];overviewFaces=[];if(points?.length>1)for(let i=1;i<points.length;i++){
+        const [a,b]=[points[i-1],points[i]],n=Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/4);
+        if(!n)continue;
+        const samples=Array.from({length:n+1},(_,k)=>a.map((v,j)=>v+(b[j]-v)*k/n));
+        for(const [faces,width] of [[routeFaces,2.2],[overviewFaces,5.6]])
+          for(const p of ribbon(samples,width,1.2))faces.push(p.map(([x,,z])=>[x,ground(x,z)+.18,z]));
+      }previous='';
+    },
+    setLife(w,a,g,isWalk){life=w;guides=a;terrain=g;walking=isWalk;dynamicVersion++;},
+    setBike(b){bike=b;dynamicVersion++;},
     setAvatar(value){if(actor||value)actorVersion++;actor=value;},
     setAnimationLoop(fn){const loop=t=>{fn(t);requestAnimationFrame(loop);};requestAnimationFrame(loop);},
     render(scene,camera){
       camera.updateMatrixWorld();
       matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
-      const state=matrix.elements.map(n=>n.toFixed(6)).join(',')+lighting+routeFaces.length+':'+actorVersion;
+      const state=matrix.elements.map(n=>n.toFixed(6)).join(',')+lighting+routeFaces.length+':'+actorVersion+':'+dynamicVersion;
       if(state===previous)return;
       previous=state;
       cam=camera;m=matrix.elements;
@@ -396,7 +483,8 @@ export function softwareRenderer(data,palette,trees,inside){
       sky.addColorStop(1,botSky);
       ctx.fillStyle=sky;ctx.fillRect(0,0,width,height);
       for(const [p,c] of floor)path(p,c);
-      for(const face of routeFaces)path(face,'#27b883');
+      for(const face of walking?routeFaces:overviewFaces)path(face,walking?'#27b883':'#35d694');
+      for(const p of guides)path(arrowFace(p,terrain(p.x,p.z)+.31,walking?.95:2.4),'#fff19e');
       for(const [p,c] of shadows)path(p,c);
       const visible=[];
       for(const obj of objects){
@@ -405,9 +493,16 @@ export function softwareRenderer(data,palette,trees,inside){
         if(w < -margin || x < -w-margin || x > w+margin || y < -w-margin || y > w+margin)continue;
         visible.push([w,obj]);
       }
+      if(life)for(const a of [...life.people,...life.buses]){
+        if(!a.visible)continue;const [x,y,w]=point([a.x,1.75,a.z]);
+        if(w<.4||Math.abs(x)>w+5||Math.abs(y)>w+5||(walking&&w>(a.kind==='bus'?360:165)))continue;
+        visible.push([w,{agent:a}]);
+      }
       visible.sort((a,b)=>b[0]-a[0]);
       for(const [w,obj] of visible){
-        if(obj.tree)tree(obj.center,obj.tree,w);
+        if(obj.agent)drawAgent(obj.agent,w);
+        else if(obj.lamp)bulb(obj.lamp,w);
+        else if(obj.tree)tree(obj.center,obj.tree,w);
         else if(obj.parts){
           if(obj.southFace&&cam.position.z<obj.center[2])continue;
           if(obj.normal&&obj.normal[0]*(cam.position.x-obj.center[0])+obj.normal[1]*(cam.position.y-obj.center[1])+obj.normal[2]*(cam.position.z-obj.center[2])<0)continue;
@@ -437,6 +532,7 @@ export function softwareRenderer(data,palette,trees,inside){
           ctx.drawImage(actorCanvas,patch.x,patch.y,patch.displayWidth,patch.displayHeight);
         }
       }
+      if(bike)cockpit(bike);
     }
   };
 }

@@ -1359,3 +1359,14 @@ dialog a { color: #466d4b; text-underline-offset: 4px; }
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; transition: none !important; }
 }
+.class-trip{display:flex;align-items:center;gap:11px;margin:0 22px 12px;padding:8px 12px;border:1px solid #cddecd;border-radius:10px;background:#f2f6ed;color:#29573f;text-align:left;cursor:pointer}
+.class-trip>span:first-child{width:21px}.class-trip b,.class-trip small{display:block}.class-trip small{font-size:11px;color:#59735e}.class-trip i{margin-left:auto;font-style:normal}
+.class-trip:disabled,.life-visit:disabled{opacity:.55}.campus-time{margin-top:10px;border-top:1px solid #a1bba44d;padding-top:8px;display:flex;justify-content:space-between;font-size:12px}
+.campus-time strong{font-variant-numeric:tabular-nums}.life-note{display:block;font-size:11px;margin:5px 0;color:inherit}.life-visit{cursor:pointer;color:inherit;background:transparent;border:1px solid #95b3938c;border-radius:6px;padding:4px 9px;font-size:11px}
+.life-visits{display:flex;flex-wrap:wrap;gap:5px}.life-visit:hover:not(:disabled){border-color:currentColor}
+.street-help .ride-row{display:flex;align-items:center;gap:8px;margin:0 0 4px}.street-help .ride-row output{font-size:12px;font-variant-numeric:tabular-nums;color:inherit}
+.street-help[data-riding=true] .walk-key-hint,.street-help[data-riding=true] .walk-touch-hint,.street-help[data-riding=true] :is(#walk-jump,#walk-cam,#walk-model){display:none}
+.street-help[data-riding=true] .ride-hint{display:block}.street-help .ride-hint[hidden]{display:none}
+.street-help .ride-touch-hint{display:none}
+@media(max-width:600px),(pointer:coarse){.street-help[data-riding=true] .ride-hint{display:none}.street-help[data-riding=true] .ride-touch-hint{display:block}.life-visit{min-height:34px}}
+@media(max-width:760px){.class-trip{margin:4px 14px;padding:4px 8px}.class-trip>span:nth-child(2){display:flex;gap:6px;align-items:center}.class-trip b,.class-trip small{font-size:10px}.sidebar.collapsed .class-trip{display:none}.street-help>div{flex-wrap:wrap}}

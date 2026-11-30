@@ -3,6 +3,7 @@ import { fieldViews, mountFieldViews, walks } from './field-views.js';
 import { imageryLayer, addCampusBasemap } from './satellite.js';
 import { cuitingCenter } from './campus-commons.js';
 import { createCampusRouter, routeProgress } from './routing.js';
+import {classTrip} from './campus-life.js';
 import { prepareWalkingMap } from './walking-space.js';
 import { campusEntrances, campusWalkLinks } from './navigation-anchors.js';
 import { createMinimap } from './minimap.js';
@@ -175,6 +176,7 @@ function enrichCampusPlaces(data) {
       // on the lane alongside this particular block, not at the photo or in a room.
       item.routePoint = router.streetPoseFor(cx, cz, ring).slice(0, 2);
     }
+    if(item.id===classTrip.from)item.aliases='12号楼 12 号楼 宿舍12号楼 12号宿舍 12号公寓 学生公寓12号 学12 十二号宿舍';
     extra.push(item);
     osmPlaceMap.set(id, item);
   }
@@ -315,6 +317,12 @@ function syncSatelliteRoute() {
   }
 }
 
+// File URLs may be opened with view parameters, but browsers do not allow the
+// History API to rewrite their query. The standalone map still uses every view.
+function replaceMapAddress(url){
+  if(location.protocol==='file:')return false;
+  history.replaceState(null,'',url);return true;
+}
 function markView(item) {
   activeView = item;
   const route = walks.find(r => r.stops.includes(item)), i = route ? route.stops.indexOf(item) : -1;
@@ -335,7 +343,7 @@ function markView(item) {
   } else {
     url.searchParams.delete('view');
   }
-  history.replaceState(null, '', url);
+  replaceMapAddress(url);
 }
 
 function select(p) {
@@ -409,7 +417,7 @@ function updateLabels(project, bearing, mpp, { w, h }, walking = false, walkPose
   updateRouteNav(walking ? walkPose : null);
   const reticle = $('#fps-crosshair');
   if (reticle) {
-    const showFps = walking && walkPose?.cameraMode === 'fps' && !activeView;
+    const showFps = walking && walkPose?.cameraMode === 'fps' && !activeView && !model?.isRiding();
     reticle.hidden = !showFps;
     if (showFps) {
       const spread = 5 + Math.min(4, (walkPose.speed ?? 0) * .28) + (walkPose.sprinting ? 3.5 : 0) + (walkPose.grounded === false ? 6 : 0);
@@ -591,6 +599,7 @@ function setMode(next, pose, item = null) {
   }
 
   if (mode === 'walk') {
+    if(matchMedia('(max-width:760px)').matches)setSheetCollapsed(true);
     model.enterWalk(...(pose ?? (active ?? places[0]).walk));
     const v = model.getView();
     minimap?.update({ x: v.x, z: v.z, yaw: v.yaw });
@@ -697,7 +706,7 @@ function updateActiveRoute(frameResult = false) {
   routeArrivedNotified = false;
   const from = resolveRouteEndpoint($('#route-from').value);
   const to = resolveRouteEndpoint($('#route-to').value);
-  const result = from && to && router.findRoute([from.x, from.z], [to.x, to.z]);
+  const result = from && to && router.findRoute([from.x, from.z], [to.x, to.z],{metric:'distance'});
   activeRoute = result?.distance > 0 ? { ...result, from, to } : null;
   const points = activeRoute?.points ?? null;
   $('#route-walk').disabled = $('#route-autoplay').disabled = !points;
@@ -767,6 +776,13 @@ $('#route-swap').onclick = () => {
   updateActiveRoute(true);
 };
 $('#route-clear').onclick = clearRoute;
+function showClassTrip(){
+  if(!router||!model)return;
+  if(mode!=='model'||tourCtl?.active)setMode('model');else markView(null);
+  $('#route-from').value=classTrip.from;$('#route-to').value=classTrip.to;$('#route-bar').hidden=false;
+  if(updateActiveRoute(true)&&matchMedia('(max-width:760px)').matches)setSheetCollapsed(true);
+}
+$('#class-trip').onclick=showClassTrip;
 $('#route-walk').onclick = () => {
   if (mode === 'walk' && $('#route-from').value === '__current__') updateActiveRoute();
   if (!activeRoute?.points?.length) return;
@@ -822,8 +838,9 @@ $('#route-autoplay').onclick = () => {
 };
 
 /* Lighting & Atmosphere Controls */
-function applyLighting(name) {
+function applyLighting(name,fromClock=false) {
   currentLighting = ['morning', 'noon', 'sunset', 'night'].includes(name) ? name : 'noon';
+  if(!fromClock)model?.setCampusPeriod(currentLighting);
   model?.setLighting(currentLighting);
   viewportEl.dataset.lighting = currentLighting;
   minimap?.setDark(currentLighting === 'night');
@@ -841,7 +858,29 @@ $('#lighting').onclick = () => {
   $('#lighting').classList.toggle('active-tool', open);
   $('#lighting').setAttribute('aria-expanded', String(open));
 };
-document.querySelectorAll('[data-light]').forEach(b => b.onclick = () => applyLighting(b.dataset.light));
+const clockBox=$('#campus-clock'),lifeBox=$('#campus-life');
+clockBox.checked=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+clockBox.onchange=()=>model?.setClockRunning(clockBox.checked);
+lifeBox.onchange=()=>{model?.setLifeEnabled(lifeBox.checked);$('#life-visit').disabled=$('#bus-visit').disabled=!lifeBox.checked;};
+const lifeNotes={morning:'清晨 · 上课与返程',noon:'午餐时段 · 前往食堂',sunset:'傍晚 · 到操场慢跑',night:'深夜 · 返宿，路灯亮起'};
+document.querySelectorAll('[data-light]').forEach(b => b.onclick = () => {
+  clockBox.checked=false;model?.setClockRunning(false);applyLighting(b.dataset.light);
+});
+function visitCampusLife(subject){
+  const shot=model?.observeLife(subject);if(!shot){notice('正在寻找可观察的位置，请稍后再试');return;}
+  if(activeRoute)clearRoute();
+  $('#lighting').click();setMode('walk',shot.pose);model.setWalkCamera('fps');model.watchLife(shot.actor);
+}
+$('#life-visit').onclick=()=>visitCampusLife('people');
+$('#bus-visit').onclick=()=>visitCampusLife('bus');
+function tryBridgeRide(){
+  const pose=model?.bridgeRidePose();if(!pose)return;
+  if(!$('#env-panel').hidden)$('#lighting').click();
+  if(activeRoute)clearRoute();
+  setMode('walk',pose);
+  if(!model.setRiding(true))notice('桥头有人经过，稍候按 B 上车');
+}
+$('#bridge-ride').onclick=tryBridgeRide;
 const waterBox = $('#water-motion');
 waterBox.checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 waterBox.onchange = () => model?.setWaterMotion(waterBox.checked);
@@ -864,7 +903,7 @@ $('#share').onclick = async () => {
     return;
   }
   const url = new URL(location.href);
-  for (const key of ['view', 'cam', 'pos', 'light', 'tour', 'stop', 'sat']) url.searchParams.delete(key);
+  for (const key of ['view', 'cam', 'pos', 'light', 'tour', 'stop', 'sat','route','ride']) url.searchParams.delete(key);
   if (currentLighting !== 'noon') url.searchParams.set('light', currentLighting);
   if (mode === 'satellite') {
     const { lat, lng } = satellite.wrapLatLng(satellite.getCenter());
@@ -886,16 +925,16 @@ $('#share').onclick = async () => {
   if (mode === 'walk' && model?.getWalkCamera() === 'third') url.searchParams.set('person', 'third');
   else url.searchParams.delete('person');
   const shareUrl = url.toString();
-  history.replaceState(null, '', shareUrl);
+  const updated=replaceMapAddress(shareUrl);
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(shareUrl);
-      notice('已复制当前视角链接，可直接分享给朋友');
+      notice(updated?'已复制当前视角链接，可直接分享给朋友':'已复制这个离线文件在本机的视角链接');
     } else {
-      notice('视角链接已更新到地址栏，直接复制即可分享');
+      notice(updated?'视角链接已更新到地址栏，直接复制即可分享':'可将这份 HTML 文件发给朋友，一起打开校园地图');
     }
   } catch {
-    notice('视角链接已更新到地址栏，直接复制即可分享');
+    notice(updated?'视角链接已更新到地址栏，直接复制即可分享':'可将这份 HTML 文件发给朋友，一起打开校园地图');
   }
 };
 
@@ -965,9 +1004,11 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (mode === 'walk' && !tourCtl?.active && !document.querySelector('dialog[open]')) {
-    if ((e.code === 'Space' || e.key === ' ') && !(e.target instanceof HTMLButtonElement)) {
+    if ((e.code === 'Space' || e.key === ' ') && !e.defaultPrevented && !(e.target instanceof HTMLButtonElement)) {
       e.preventDefault();
       model?.jump();
+    } else if (e.code==='KeyB'&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey) {
+      e.preventDefault();$('#walk-bike').click();
     } else if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       $('#walk-cam').click();
     } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -994,14 +1035,19 @@ $('#home').onclick = () => {
 // Tap steps 5m (preserves click tests); press-and-hold walks smoothly continuously.
 function bindWalkButton(selector, dir) {
   const btn = $(selector);
-  let holdTimer = null, holding = false;
+  let holdTimer = null, holding = false,cyclePress=false;
   btn.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
+    if(model?.isRiding()){
+      e.preventDefault();stage.focus({preventScroll:true});cyclePress=true;holding=true;btn.setPointerCapture(e.pointerId);
+      model.setBikeControl(dir>0?'pedal':'brake',true);return;
+    }
     holding = false;
     clearTimeout(holdTimer);
     holdTimer = setTimeout(() => { holding = true; model?.setWalkDrive(dir); }, 230);
   });
   const stopHold = () => {
+    if(cyclePress){model?.setBikeControl(dir>0?'pedal':'brake',false);cyclePress=false;return;}
     clearTimeout(holdTimer);
     if (holding) { model?.setWalkDrive(0); }
   };
@@ -1017,6 +1063,11 @@ bindWalkButton('#walk-back', -1);
 
 function syncWalkHud() {
   const cam = model?.getWalkCamera?.() ?? 'fps';
+  const riding=Boolean(model?.isRiding?.());
+  $('#street-help').dataset.riding=String(riding);$('#bike-info').hidden=!riding;$('.ride-hint').hidden=!riding;
+  $('#walk-bike').setAttribute('aria-pressed',String(riding));$('#walk-bike').textContent=riding?'下车步行':'骑共享单车';
+  $('#walk-forward').textContent=riding?'踩踏':'前进';$('#walk-back').textContent=riding?'刹车':'后退';
+  $('#walk-forward').setAttribute('aria-label',riding?'踩踏加速':'前进五米');$('#walk-back').setAttribute('aria-label',riding?'刹车':'后退五米');
   const locked = Boolean(model?.isPointerLocked?.());
   stage.dataset.walkCamera = cam;
   const camBtn = $('#walk-cam');
@@ -1027,14 +1078,20 @@ function syncWalkHud() {
   fpsBtn.textContent = locked ? '退出锁定' : 'FPS 锁定';
   const reticle = $('#fps-crosshair');
   reticle.classList.toggle('locked', locked);
-  reticle.hidden = mode !== 'walk' || cam !== 'fps' || Boolean(activeView);
+  reticle.hidden = mode !== 'walk' || cam !== 'fps' || Boolean(activeView) || riding;
   const customLabel = model?.getCustomAvatarLabel?.() || '';
   stage.dataset.avatar = customLabel || 'default';
   if (mode === 'walk' && !activeView && !activeRoute) {
     const who = customLabel || '爱莉希雅「真我·人之律者」';
-    $('#mode-note').textContent = cam === 'third' ? `第三人称 · ${who}` : `第一人称 · ${who}`;
+    $('#mode-note').textContent = riding?'共享单车 · 第一人称':cam === 'third' ? `第三人称 · ${who}` : `第一人称 · ${who}`;
   }
 }
+$('#walk-bike').onclick=()=>{
+  if(!model||mode!=='walk')return;
+  if(!model.setRiding(!model.isRiding()))notice('车把或前轮前方空间不足，请到平坦空地再上车');
+  else {markView(null);syncWalkHud();}
+  stage.focus({preventScroll:true});
+};
 async function handleAvatarEntries(entries) {
   if (!model || !entries?.length) return;
   if (entries.length === 1 && /\.vmd$/i.test(entries[0].path)) {
@@ -1184,7 +1241,7 @@ function tourUrl(state) {
     url.searchParams.set('tour', state.id);
     url.searchParams.set('stop', String(state.index + 1));
   }
-  history.replaceState(null, '', url);
+  replaceMapAddress(url);
 }
 tourCtl = createTourController(tourCard, id => places.find(p => p.id === id), {
   enter(tour, stop, index, place) {
@@ -1326,7 +1383,14 @@ try {
     campus,
     (...args) => { if (mode !== 'satellite') updateLabels(...args); },
     {
-      walkingMap,
+      walkingMap,router,
+      onPeriod:name=>applyLighting(name,true),
+      onClock:(time,p)=>{$('#campus-time').textContent=time;$('#life-note').textContent=lifeNotes[p];
+        $('#life-visit').textContent=({morning:'看上课人流',noon:'看午餐人流',sunset:'去操场看慢跑',night:'看夜间校园'})[p]+' →';},
+      onRide:syncWalkHud,onRideInfo:(speed,grade,condition)=>{
+        $('#bike-info').textContent=`${speed} km/h · ${condition}${grade?' · '+(grade>0?'上坡 ':'下坡 ')+Math.abs(grade)+'%':''}`;
+      },
+      onImpact:()=>notice('前方有障碍，单车已减速停下',1500),
       onPickBuilding: handlePickBuilding,
       onWalkCamera: () => syncWalkHud(),
       onPointerLock: () => syncWalkHud(),
@@ -1353,8 +1417,10 @@ try {
     setMode('walk', [...reqPos, 65]);
   } else if (reqCam?.length === 6 && reqCam.every(Number.isFinite)) {
     model.setOrbitPose(reqCam.slice(0, 3), reqCam.slice(3, 6));
-  }
+  } else if(params.get('ride')==='bridge')tryBridgeRide();
+  else if(params.get('route')==='class12')showClassTrip();
   if (mode === 'walk' && params.get('person') === 'third') { model.setWalkCamera('third'); syncWalkHud(); }
+  $('#class-trip').disabled=false;
   const reqModel = params.get('model');
   const reqVmd = params.get('vmd');
   const safeLocalPath = (p, re) => Boolean(p && re.test(p) && !p.includes('..') && !/^[a-z]+:/i.test(p) && !p.startsWith('//'));

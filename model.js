@@ -7,9 +7,13 @@ import { addLandscapeDetails } from './landscape-detail.js';
 import { addTreeModels } from './tree-model.js';
 import { addWestGate } from './west-gate.js';
 import { avenueTrees, avenueHedgeRuns } from './avenue.js';
-import { entryGap, putFieldTrees } from './field-ground.js';
+import { entryGap, putFieldTrees, bridgeDeck } from './field-ground.js';
 import { bounds, contains, prepareWalkingMap } from './walking-space.js';
 import { cumulativeDistances, routeProgress } from './routing.js';
+import {groundGuide,bridgeApproaches,bridgeRideStart} from './campus-path.js';
+import {createCampusLife,periodStart,clockLabel,minutesPerSecond} from './campus-life.js';
+import {bicycle,trafficHit} from './campus-bike.js';
+import {campusActors} from './campus-visuals.js';
 import { buildingSolids, hallId } from './wenfu.js';
 import { steppedIds } from './landmark-wings.js';
 import {photoFrontIds,softwarePillarPlaque} from './photo-fronts.js';
@@ -595,6 +599,10 @@ export function createModel(stage,data,onFrame,options={}){
   let drag=null, tapStart=null, tween=null, visible=true, size={w:0,h:0}, last=performance.now(), lastView='';
   let lightingName='noon', waterMotion=!matchMedia('(prefers-reduced-motion: reduce)').matches, lastWaterTick=0;
   let shadowFocusCenter=null, walkDrive=0, walkTurn=0, routeAuto=null, avatarSettle=0;
+  let life=null,beginPeriod='noon',clockRuns=!reducedWalkMotion.matches,lifeEnabled=true,lifeLast=null,lifeStamp='',dynamicDirty=true;
+  let spectator=null,watchUntil=0;
+  let riding=false,rideLook=0,bikePedal=0,bikeBrake=0,pedalPulse=0,brakePulse=0,rideStamp='',bikePose='',previousCam='fps',ridingPitch=0;
+  const actors=context?campusActors(scene):null;
 
   // Dynamic focused shadow frustum: 160m x 160m high-precision shadow box in walk mode (~4-8cm/texel),
   // full 1840m x 1900m campus coverage in orbit mode.
@@ -732,14 +740,15 @@ export function createModel(stage,data,onFrame,options={}){
   }
 
   // 3D glowing walking route ribbon + start/end markers
-  let routeGroup=null;
+  let routeGroup=null,overviewBand=null,activePath=null;
   function setRoute(points){
+    activePath=points;dynamicDirty=true;
     if(routeGroup){
       routeGroup.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
       scene.remove(routeGroup);
-      routeGroup=null;
+      routeGroup=overviewBand=null;
     }
-    if(renderer.setRoute)renderer.setRoute(points);
+    if(renderer.setRoute)renderer.setRoute(points,groundY);
     if(!context||!points||points.length<2){lastView='';return;}
     routeGroup=new T.Group();
     routeGroup.name='Campus walking route';
@@ -750,9 +759,11 @@ export function createModel(stage,data,onFrame,options={}){
         const len=Math.hypot(bx-ax,bz-az);
         if(len<.05)continue;
         const dx=(bz-az)*width/(2*len),dz=(ax-bx)*width/(2*len);
-        const b=verts.length/3;
-        verts.push(ax+dx,y,az+dz,ax-dx,y,az-dz,bx+dx,y,bz+dz,bx-dx,y,bz-dz);
-        indices.push(b,b+1,b+2,b+1,b+3,b+2);
+        const n=Math.ceil(len/4);
+        for(let k=0;k<=n;k++){
+          const t=k/n,x=ax+(bx-ax)*t,z=az+(bz-az)*t,h=groundY(x,z)+y-.75,b=verts.length/3;
+          verts.push(x+dx,h,z+dz,x-dx,h,z-dz);if(k<n)indices.push(b,b+1,b+2,b+1,b+3,b+2);
+        }
       }
       if(!verts.length)return null;
       const g=new T.BufferGeometry();
@@ -764,11 +775,14 @@ export function createModel(stage,data,onFrame,options={}){
     const core=buildRibbon(1.5,0.92,'#2ee6a6');
     if(halo)routeGroup.add(halo);
     if(core)routeGroup.add(core);
+    overviewBand=new T.Group();overviewBand.visible=!walk.active;
+    const edge=buildRibbon(6.4,.96,'#14513e'),fill=buildRibbon(4.0,1.00,'#55efb2');
+    if(edge)overviewBand.add(edge);if(fill)overviewBand.add(fill);routeGroup.add(overviewBand);
     // Round joint discs at bends
     const jointGeo=new T.CircleGeometry(.76,12);jointGeo.rotateX(-Math.PI/2);
     const jointMat=new T.MeshBasicMaterial({color:'#2ee6a6'});
     for(const [x,z] of points){
-      const d=new T.Mesh(jointGeo,jointMat);d.position.set(x,.93,z);routeGroup.add(d);
+      const d=new T.Mesh(jointGeo,jointMat);d.position.set(x,groundY(x,z)+.18,z);routeGroup.add(d);
     }
     // Start & end beacons
     const [sx,sz]=points[0],[ex,ez]=points[points.length-1];
@@ -785,9 +799,43 @@ export function createModel(stage,data,onFrame,options={}){
 
   const {onDeck,blocked:obstructed}=space,physics=data.building.some(b=>b[4]===labId);
   const facultyHeight=facultyHeights(data),hasStand=data.building.some(b=>b[4]===standId);
-  const groundY=(x,z)=>(hasStand?standHeight(x,z):undefined)??(onDeck(x,z)?1.055:physics&&x>-125&&x<-55&&z>200&&z<256?
+  const ramps=bridgeApproaches(bridgeDeck(data.field));
+  const rampHeight=(x,z)=>ramps[0]?.height(x,z)??ramps[1]?.height(x,z);
+  const groundY=(x,z)=>rampHeight(x,z)??(hasStand?standHeight(x,z):undefined)??(onDeck(x,z)?1.055:physics&&x>-125&&x<-55&&z>200&&z<256?
     (physicsGroundHeight(x,z)??(contains(x,z,physicsCourt)?.94:.75)):(facultyHeight(x,z)??.75));
   const eye=(x,z)=>walk.eyeHeight+groundY(x,z);
+  const bike=bicycle({height:groundY,clear:(a,b)=>Math.abs(b[0])<extent&&Math.abs(b[1])<extent&&
+    space.clear(a,b)&&(!hasStand||canStepOnStand(...a,...b)),traffic:(a,b)=>lifeEnabled&&trafficHit(a,b,life)});
+  function setRiding(on){
+    if(Boolean(on)===riding)return true;
+    if(on&&(!walk.active||!walk.grounded||!bike.mount(walk.position.x,walk.position.z,walk.yaw)))return false;
+    stopRouteWalk(true);spectator=null;riding=Boolean(on);rideLook=0;bikePedal=bikeBrake=pedalPulse=brakePulse=0;
+    walkDrive=walkTurn=walk.tapMeters=0;keys.clear();walk.speed=walk.bobAmp=0;walk.fovKick=0;
+    if(on){previousCam=walk.cameraMode;ridingPitch=walk.pitch;walk.cameraMode='fps';walk.pitch=-.08;}
+    else{walk.cameraMode=previousCam;walk.pitch=ridingPitch;walk.facing=walk.avatarYaw=walk.yaw;avatar?.reset();}
+    if(walk.active){camera.fov=walk.fov;camera.updateProjectionMatrix();face();syncAvatar(0);}
+    actors?.bike(on?bike.state:null);renderer.setBike?.(on?bike.state:null);
+    stage.dataset.riding=String(riding);lastView='';rideStamp=bikePose='';dynamicDirty=true;options.onRide?.(riding);
+    return true;
+  }
+  function stepLife(time){
+    if(!life&&options.router){life=createCampusLife(data,space,options.router,{period:beginPeriod});life.setRunning(clockRuns);}
+    const elapsed=lifeLast===null?0:Math.min(.4,Math.max(0,(time-lifeLast)/1000));lifeLast=time;
+    if(life){
+      if(lifeEnabled)life.update(elapsed,riding?bike.state:null);else if(clockRuns)life.setTime(life.minutes+elapsed*minutesPerSecond);
+      if(life.period!==lightingName)options.onPeriod?.(life.period);
+      const stamp=clockLabel(life.minutes);
+      if(lifeStamp!==stamp||dynamicDirty){lifeStamp=stamp;options.onClock?.(stamp,life.period);
+        stage.dataset.lifePeriod=life.period;stage.dataset.people=String(lifeEnabled?life.people.length:0);
+        stage.dataset.buses=String(lifeEnabled?life.buses.length:0);}
+    }
+    if(!lifeEnabled&&!activePath&&!dynamicDirty)return false;
+    const progress=walk.active&&activePath?routeProgress(activePath,walk.position.x,walk.position.z,walk.yaw,space.clear):null;
+    const arrows=groundGuide(activePath,progress,time/1000,!reducedWalkMotion.matches);
+    actors?.draw(lifeEnabled?life:null,arrows,groundY,camera.position,lightingName==='night',walk.active);
+    renderer.setLife?.(lifeEnabled?life:null,arrows,groundY,walk.active);
+    stage.dataset.guide=String(arrows.length);dynamicDirty=false;return true;
+  }
   const fromHorizontal=fov=>T.MathUtils.clamp(2*T.MathUtils.radToDeg(Math.atan(Math.tan(T.MathUtils.degToRad(fov)/2)/camera.aspect)),29,112);
 
   function resize(){
@@ -886,7 +934,7 @@ export function createModel(stage,data,onFrame,options={}){
   }
   function syncAvatar(dt=0,distance=0){
     const third=walk.cameraMode==='third';
-    if(!walk.active||(!context&&!third)){
+    if(!walk.active||riding||(!context&&!third)){
       avatar?.setVisible(false);renderer.setAvatar?.(null);return;
     }
     if(context&&!cachedAvatarChecked){
@@ -927,6 +975,13 @@ export function createModel(stage,data,onFrame,options={}){
   function face(){
     const floor=groundY(walk.position.x,walk.position.z);
     const reduced=reducedWalkMotion.matches;
+    if(riding){
+      const b=bike.state,yaw=b.yaw+rideLook,pitch=walk.pitch+b.pitch*.85,shake=reduced?0:b.impact;
+      camera.position.set(b.x,b.y+1.51-.032*shake,b.z);
+      camera.lookAt(b.x+Math.sin(yaw)*Math.cos(pitch),camera.position.y+Math.sin(pitch),b.z-Math.cos(yaw)*Math.cos(pitch));
+      if(!reduced)camera.rotateZ(b.lean*.22+shake*.013*Math.sin(b.impact*28));
+      return;
+    }
     const bobOn=walk.cameraMode==='fps'&&!reduced;
     const bobY=bobOn?Math.sin(walk.bobPhase)*(walk.sprinting?.062:.038)*walk.bobAmp:0;
     const bobX=bobOn?Math.cos(walk.bobPhase*.5)*(walk.sprinting?.03:.016)*walk.bobAmp:0;
@@ -958,6 +1013,7 @@ export function createModel(stage,data,onFrame,options={}){
   }
   function jump(){
     if(!walk.active)return false;
+    if(riding){brakePulse=.28;return false;}
     walk.jumpBuf=.14;
     if(walk.grounded||walk.coyote>0){
       walk.velY=7.2;
@@ -972,6 +1028,7 @@ export function createModel(stage,data,onFrame,options={}){
   }
   function setWalkCamera(camMode){
     const next=camMode==='third'?'third':'fps';
+    if(riding&&next==='third')setRiding(false);
     walk.tapMeters=0;
     if(walk.cameraMode!==next){walk.facing=walk.avatarYaw=walk.yaw;walk.turnRate=0;avatar?.reset();}
     walk.cameraMode=next;
@@ -1005,7 +1062,8 @@ export function createModel(stage,data,onFrame,options={}){
   document.addEventListener('mousemove',e=>{
     if(!walk.active||document.pointerLockElement!==stage)return;
     if(routeAuto)stopRouteWalk(true);
-    walk.yaw+=e.movementX*.0022;
+    if(riding)rideLook=T.MathUtils.clamp(rideLook+e.movementX*.0022,-1.1,1.1);
+    else walk.yaw+=e.movementX*.0022;
     walk.pitch=T.MathUtils.clamp(walk.pitch-e.movementY*.0022,-1.32,1.32);
   });
   function stopRouteWalk(notify=true){
@@ -1033,6 +1091,7 @@ export function createModel(stage,data,onFrame,options={}){
   }
   function startRouteWalk(points,{speed=14,resume=false,onState=null,onArrive=null,onBlocked=null}={}){
     if(!points||points.length<2)return false;
+    if(riding)setRiding(false);
     const cum=cumulativeDistances(points),total=cum.at(-1);
     if(total<.05)return false;
     const current=[walk.position.x,walk.position.z];
@@ -1084,11 +1143,14 @@ export function createModel(stage,data,onFrame,options={}){
     updateShadowFrustum(false);
   }
   function enterWalk(x,z,yaw,pitch=.005,fov=65,lens=null){
+    spectator=null;
+    if(riding)setRiding(false);
     stopRouteWalk(true);
     controls.enabled=false;
     controls.autoRotate=false;
     tween=null;
     walk.active=true;
+    if(overviewBand)overviewBand.visible=false;
     walk.eyeHeight=lens?.eye??1.70;walk.horizontal=lens?.horizontal??0;
     walk.position.set(x,eye(x,z),z);
     walk.yaw=yaw;
@@ -1107,6 +1169,7 @@ export function createModel(stage,data,onFrame,options={}){
   }
   function teleportWalk(x,z){
     if(!walk.active)return false;
+    spectator=null;
     stopRouteWalk(true);
     // If clicked spot is obstructed, spiral out gently up to 24m to find nearest walkable spot
     let tx=T.MathUtils.clamp(x,-extent,extent), tz=T.MathUtils.clamp(z,-extent,extent);
@@ -1120,6 +1183,7 @@ export function createModel(stage,data,onFrame,options={}){
       }
       if(!found)return false;
     }
+    if(riding)setRiding(false);
     walk.position.set(tx,eye(tx,tz),tz);
     walk.facing=walk.avatarYaw=walk.yaw;walk.turnRate=0;walk.tapMeters=0;walk.speed=0;avatar?.reset();
     walk.jumpY=0;walk.velY=0;walk.grounded=true;walk.landDip=0;
@@ -1130,11 +1194,14 @@ export function createModel(stage,data,onFrame,options={}){
     return true;
   }
   function exitWalk(preserveSpot=false){
+    spectator=null;
+    if(riding)setRiding(false);
     stopRouteWalk(true);
     if(document.pointerLockElement===stage)document.exitPointerLock?.();
     if(!walk.active)return;
     const wx=walk.position.x, wz=walk.position.z, wyaw=walk.yaw;
     walk.active=false;
+    if(overviewBand)overviewBand.visible=true;
     walk.jumpY=0;walk.velY=0;walk.grounded=true;walk.landDip=0;walk.bobAmp=0;walk.bobX=0;walk.bobY=0;walk.fovKick=0;walk.speed=0;walk.sprinting=false;walk.tapMeters=0;
     walkDrive=0;
     walkTurn=0;
@@ -1153,6 +1220,7 @@ export function createModel(stage,data,onFrame,options={}){
     }
   }
   stage.addEventListener('pointerdown',event=>{
+    spectator=null;
     stage.focus({preventScroll:true});
     tween=null;
     controls.autoRotate=false;
@@ -1166,7 +1234,8 @@ export function createModel(stage,data,onFrame,options={}){
   });
   stage.addEventListener('pointermove',event=>{
     if(!walk.active||!drag||drag.id!==event.pointerId)return;
-    walk.yaw-=(event.clientX-drag.x)*.0045;
+    if(riding)rideLook=T.MathUtils.clamp(rideLook-(event.clientX-drag.x)*.0045,-1.1,1.1);
+    else walk.yaw-=(event.clientX-drag.x)*.0045;
     walk.pitch=T.MathUtils.clamp(walk.pitch+(event.clientY-drag.y)*.0045,-1.32,1.32);
     drag.x=event.clientX; drag.y=event.clientY;
   });
@@ -1183,8 +1252,10 @@ export function createModel(stage,data,onFrame,options={}){
   const walkingKeys=['w','s','a','d','q','e','shift','arrowup','arrowdown','arrowleft','arrowright'];
   stage.addEventListener('keydown',e=>{
     const key=e.key.toLowerCase();
+    if(walkingKeys.includes(key)||e.code==='Space')spectator=null;
     if(walk.active&&(e.code==='Space'||key===' ')){
       e.preventDefault();
+      if(riding){keys.add(' ');return;}
       jump();
       return;
     }
@@ -1194,7 +1265,9 @@ export function createModel(stage,data,onFrame,options={}){
     }
   });
   window.addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
-  stage.addEventListener('blur',()=>{keys.clear();walkDrive=0;walkTurn=0;walk.tapMeters=0;});
+  const releaseDrive=()=>{keys.clear();walkDrive=0;walkTurn=0;walk.tapMeters=0;bikePedal=bikeBrake=pedalPulse=brakePulse=0;};
+  stage.addEventListener('blur',releaseDrive);window.addEventListener('blur',releaseDrive);
+  document.addEventListener('visibilitychange',()=>{lifeLast=null;if(document.hidden)releaseDrive();});
   stage.addEventListener('wheel',e=>{
     if(walk.active){e.preventDefault();zoom(e.deltaY<0?1:-1);}
     else {tween=null;controls.autoRotate=false;}
@@ -1212,7 +1285,7 @@ export function createModel(stage,data,onFrame,options={}){
     setOrbit(controls.target.clone(),offset);
   }
   function north(){
-    if(walk.active){walk.yaw=0;return;}
+    if(walk.active){if(riding)rideLook=0;else walk.yaw=0;return;}
     const offset=camera.position.clone().sub(controls.target);
     offset.z=Math.hypot(offset.x,offset.z);
     offset.x=0;
@@ -1232,6 +1305,7 @@ export function createModel(stage,data,onFrame,options={}){
       jumpY:walk.jumpY,
       grounded:walk.grounded,
       cameraMode:walk.cameraMode,
+      riding,
       distance:camera.position.distanceTo(controls.target),
       camera:[camera.position.x,camera.position.y,camera.position.z],
       target:[controls.target.x,controls.target.y,controls.target.z],
@@ -1239,10 +1313,10 @@ export function createModel(stage,data,onFrame,options={}){
     };
   }
   function frame(time){
-    const dt=Math.min(.05,(time-last)/1000);
+    const elapsedFrame=Math.max(0,(time-last)/1000),dt=Math.min(.05,elapsedFrame);
     last=time;
-    if(!visible||contextLost)return;
-    let avatarDirty=false;
+    if(!visible||contextLost||document.hidden){lifeLast=null;return;}
+    let avatarDirty=false,bikeDirty=false;
     if(walk.active){
       const prevX=walk.position.x, prevZ=walk.position.z;
       const has=(a,b)=>keys.has(a)||keys.has(b);
@@ -1250,9 +1324,33 @@ export function createModel(stage,data,onFrame,options={}){
       let side=Number(has('d','arrowright'))-Number(has('a','arrowleft'));
       const turn=Number(keys.has('e'))-Number(keys.has('q'))+walkTurn;
       const third=walk.cameraMode==='third';
+      if(spectator&&(move||side||turn||riding||third||routeAuto||!lifeEnabled||!spectator.visible||time>watchUntil))spectator=null;
+      if(spectator){
+        const dx=spectator.x-prevX,dz=spectator.z-prevZ,dist=Math.hypot(dx,dz);
+        const yaw=Math.atan2(dx,-dz),pitch=Math.atan2(groundY(spectator.x,spectator.z)+(spectator.kind==='bus'?1.35:1.04)-eye(prevX,prevZ),Math.max(.6,dist));
+        const ease=1-Math.exp(-12*Math.min(.4,elapsedFrame));
+        walk.yaw+=Math.atan2(Math.sin(yaw-walk.yaw),Math.cos(yaw-walk.yaw))*ease;walk.pitch+=(pitch-walk.pitch)*ease;
+      }
       if(move||side||turn||routeAuto)walk.tapMeters=0;
       if(routeAuto&&(move||side||turn))stopRouteWalk(true);
-      if(routeAuto){
+      if(riding){
+        const input={pedal:Math.max(0,move,bikePedal,pedalPulse>0?1:0),
+          brake:Math.max(0,-move,bikeBrake,keys.has(' ')||brakePulse>0?1:0),steer:T.MathUtils.clamp(side+turn,-1,1)};
+        const before=bike.state.hits,b=bike.update(elapsedFrame,input);
+        pedalPulse=Math.max(0,pedalPulse-elapsedFrame);brakePulse=Math.max(0,brakePulse-elapsedFrame);
+        walk.yaw=b.yaw;walk.position.set(b.x,b.y+1.51,b.z);
+        const pose=[b.travel,b.yaw,b.steer,b.pitch,b.lean,b.impact].map(n=>n.toFixed(3)).join(',');
+        if(pose!==bikePose){bikePose=pose;bikeDirty=true;actors?.bike(b);renderer.setBike?.(b);}
+        if(b.hits!==before)options.onImpact?.();
+        const kmh=Math.round(b.speed*3.6),grade=Math.round(Math.tan(b.grade)*100);
+        const condition=b.impact>.04?'前方有障碍':input.brake?'制动':input.pedal?'踩踏':kmh?'滑行':'停稳';
+        const stamp=kmh+':'+grade+':'+condition;
+        if(stamp!==rideStamp){
+          rideStamp=stamp;stage.dataset.bikeSpeed=String(kmh);stage.dataset.bikeHits=String(b.hits);
+          options.onRideInfo?.(kmh,grade,condition);
+        }
+        if(b.speed>.01)updateShadowFrustum(false);
+      }else if(routeAuto){
         routeAuto.requestedSpeed??=routeAuto.speed;
         routeAuto.speed=third?Math.min(18,routeAuto.requestedSpeed):routeAuto.requestedSpeed;
         const {points,cum,total,speed}=routeAuto;
@@ -1328,7 +1426,7 @@ export function createModel(stage,data,onFrame,options={}){
       if(walk.grounded&&moving)walk.bobPhase+=dt*(walk.sprinting?11.4:8.2);
 
       // Dynamic sprint FOV boost in FPS mode (preserves fixed panoramic horizontal lenses).
-      const targetKick=!walk.horizontal&&walk.cameraMode==='fps'&&walk.sprinting?5.5:0;
+      const targetKick=!riding&&!walk.horizontal&&walk.cameraMode==='fps'&&walk.sprinting?5.5:0;
       if(Math.abs(walk.fovKick-targetKick)>.02){
         walk.fovKick+=(targetKick-walk.fovKick)*Math.min(1,dt*8);
         camera.fov=walk.fov+walk.fovKick;
@@ -1354,7 +1452,7 @@ export function createModel(stage,data,onFrame,options={}){
       else if(avatarSettle>0)avatarSettle=Math.max(0,avatarSettle-dt);
       const idleStep=avatar?.hasVmd?.()?16:avatar?.isCustom?33:100;
       const idleTick=third&&!reducedWalkMotion.matches&&!document.hidden&&time-lastAvatarTick>=idleStep;
-      avatarDirty=avatarSettle>0||idleTick;
+      avatarDirty=!riding&&(avatarSettle>0||idleTick);
       const animDist=Math.min(movedDist,dt*(walk.sprinting?4.6:2.6));
       if(avatarDirty){syncAvatar(avatarSettle>0?dt:Math.min(.13,(time-lastAvatarTick)/1000),animDist);lastAvatarTick=time;}
       stage.dataset.jumpY=walk.jumpY.toFixed(2);
@@ -1384,9 +1482,12 @@ export function createModel(stage,data,onFrame,options={}){
       waterDirty=true;
     }
     const view=[camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,camera.fov,camera.near,size.w,size.h].map(value=>value.toFixed(5)).join(',');
-    if(view===lastView && !waterDirty && !avatarDirty)return;
+    const lifeTick=dynamicDirty||lifeLast===null||((lifeEnabled||clockRuns||activePath)&&
+      time-lifeLast>=(context?(walk.active?55:110):150));
+    const actorsDirty=lifeTick&&stepLife(time);
+    if(view===lastView && !waterDirty && !avatarDirty&&!actorsDirty&&!bikeDirty)return;
     // Piggyback gentle FPS opera-glove idle breathing onto existing water redraws (zero extra render cost).
-    if(walk.active && walk.cameraMode==='fps' && walk.fpsHands && !avatarDirty && waterDirty && !reducedWalkMotion.matches){
+    if(walk.active && !riding && walk.cameraMode==='fps' && walk.fpsHands && !avatarDirty && waterDirty && !reducedWalkMotion.matches){
       syncAvatar(Math.min(.13,(time-lastAvatarTick)/1000),0);lastAvatarTick=time;
     }
     const cameraMoved=view!==lastView;
@@ -1406,11 +1507,32 @@ export function createModel(stage,data,onFrame,options={}){
   return {focus,lookFrom,setOrbitPose,flyTo,stopDrift,home,zoom,north,enterWalk,exitWalk,teleportWalk,
     step(m,side=0){
       if(!walk.active)return;
+      if(riding){if(m>0)pedalPulse=.48;else brakePulse=.48;return;}
       if(walk.cameraMode!=='third'||side){step(m,side);return;}
       stopRouteWalk(true);walk.tapMeters=T.MathUtils.clamp(walk.tapMeters+m,-5,5);
     },
     jump,setWalkCamera,setFirstPersonHands,loadAvatarModel,loadAvatarVmd,clearAvatarModel,getCustomAvatarLabel(){return customAvatarLabel;},getWalkCamera(){return walk.cameraMode;},setPointerLock,isPointerLocked(){return document.pointerLockElement===stage;},
     routeStartPose,startRouteWalk,stopRouteWalk,isRouteWalking(){return Boolean(routeAuto);},
+    setRiding,isRiding:()=>riding,setBikeControl(name,on){if(name==='pedal')bikePedal=+on;else if(name==='brake')bikeBrake=+on;},
+    bridgeRidePose:()=>bridgeRideStart(ramps,data.road),
+    setCampusPeriod(p){if(!(p in periodStart))return;beginPeriod=p;life?.setTime(periodStart[p]);dynamicDirty=true;},
+    setClockRunning(on){clockRuns=Boolean(on);life?.setRunning(clockRuns);dynamicDirty=true;},
+    setLifeEnabled(on){lifeEnabled=Boolean(on);dynamicDirty=true;},
+    observeLife(subject='people'){
+      if(!life||!lifeEnabled)return null;
+      const p=subject==='bus'||life.period==='night'?(life.buses.find(b=>b.speed>.5)??life.buses[0]):
+        life.period==='sunset'?life.people.find(a=>a.visible&&a.onTrack):
+        life.period==='noon'?life.people.filter(a=>a.visible&&!a.club).sort((a,b)=>Math.hypot(a.x-a.cafe[0],a.z-a.cafe[1])-Math.hypot(b.x-b.cafe[0],b.z-b.cafe[1]))[0]:
+        life.people.find(a=>a.visible&&a.speed>0);
+      if(!p)return null;
+      const isBus=p.kind==='bus',offset=isBus?14:p.onTrack?7:5.5;
+      for(const delta of isBus?[2.25,-2.25,1.35,-1.35,0]:p.onTrack?[1.95,-1.95,1.1,-1.1,0]:[.48,-.48,0,1,-1,2,-2,Math.PI]){
+        const a=p.yaw+delta,x=p.x-offset*Math.sin(a),z=p.z+offset*Math.cos(a);
+        if(space.clear([x,z],[p.x,p.z]))return {pose:[x,z,a,isBus?-.06:-.12,65],actor:p};
+      }
+      return null;
+    },
+    watchLife(actor){spectator=actor;watchUntil=performance.now()+16000;},
     setLighting,setWaterMotion(on){waterMotion=Boolean(on);lastView='';},
     // dir: forward/back drive (-1..1); turn: yaw rate (-1..1) for the touch joystick.
     setWalkDrive(dir,turn=0){walkDrive=dir;walkTurn=turn;if((dir||turn)&&routeAuto)stopRouteWalk(true);},
@@ -1430,6 +1552,6 @@ export function createModel(stage,data,onFrame,options={}){
         buildings:details?.buildingDetails?.stats,landscape:details?.landscapeDetails?.stats,
         drawCalls:renderer.info?.render.calls,triangles:renderer.info?.render.triangles};
     },
-    setVisible(value){visible=value;keys.clear();walkDrive=0;walkTurn=0;if(!value)stopRouteWalk(true);if(value){lastView='';resize();}}
+    setVisible(value){visible=value;releaseDrive();lifeLast=null;dynamicDirty=true;if(!value)stopRouteWalk(true);if(value){lastView='';resize();}}
   };
 }

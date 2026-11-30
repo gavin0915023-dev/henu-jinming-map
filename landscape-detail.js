@@ -1,6 +1,8 @@
 import * as T from 'three';
 import {surveyedCourtPlan} from './campus-commons.js';
 import {bridgeDeck} from './field-ground.js';
+import {bridgeApproaches} from './campus-path.js';
+import {streetLamps} from './campus-lamps.js';
 import {inset,signedArea,runningTracks} from './running-tracks.js';
 
 // All furniture and markings are merged by material. No per-lamp lights or meshes.
@@ -239,7 +241,6 @@ export function addLandscapeDetails(scene, data, { Batch, contains, bounds }) {
   const clear = (x, z, margin = .7) => contains(x, z, data.boundary) && !blockers.some(([[a, b, c, d], p]) =>
     x > a - margin && x < c + margin && z > b - margin && z < d + margin &&
     [[x, z], [x - margin, z], [x + margin, z], [x, z - margin], [x, z + margin]].some(q => contains(q[0], q[1], p)));
-  const placed = [];
   function bench(x, z, angle) {
     const f = { c: [x, z], u: [Math.cos(-angle), Math.sin(-angle)], v: [-Math.sin(-angle), Math.cos(-angle)], angle };
     for (const x of [-.77, .77]) {
@@ -297,6 +298,13 @@ export function addLandscapeDetails(scene, data, { Batch, contains, bounds }) {
   if(sides.length){
     const [[a,b],[c,d]]=sides;
     details.surface(bridgeDeck(data.field),1.055,'#aaa092');
+    for(const {face} of bridgeApproaches(bridgeDeck(data.field))){
+      const g=new T.BufferGeometry();
+      g.setAttribute('position',new T.Float32BufferAttribute(face.flat(),3));
+      g.setIndex([0,1,2,0,2,3]);g.computeVertexNormals();
+      if(g.attributes.normal.getY(0)<0){g.setIndex([0,2,1,0,3,2]);g.computeVertexNormals();}
+      details.add(g,'#aaa092');
+    }
     for(const [s,t] of [[a,b],[c,d]]){
       beam(details,s,t,.86,.32,.39,'#99978b');stoneParapet(s,t);
     }
@@ -339,17 +347,12 @@ export function addLandscapeDetails(scene, data, { Batch, contains, bounds }) {
           for (let s = 0; s <= length; s += 2.4) post(metal, aa[0] + dx * s / length, aa[1] + dz * s / length, 1.03, 1.18, .075, '#aab3a1');
         }
       }
-      if (!insideRoad || bridge || length < 28 || width < 4 || stats.lamps >= 135) continue;
-      for (let s = 16; s < length - 8 && stats.lamps < 135; s += 47) {
-        const sign = stats.lamps % 2 ? 1 : -1, offset = sign * (width / 2 + 1.6);
-        const x = a[0] + dx * s / length + nx * offset, z = a[1] + dz * s / length + nz * offset;
-        if (!clear(x, z, .9) || placed.some(q => Math.hypot(q[0] - x, q[1] - z) < 27)) continue;
-        placed.push([x, z]);
-        lamp(x, z, nx * sign, nz * sign);
-        const bx = x + dx / length * 4.5 + nx * sign * .5, bz = z + dz / length * 4.5 + nz * sign * .5;
-        if (stats.lamps % 3 === 0 && clear(bx, bz, 1.3)) bench(bx, bz, -Math.atan2(dz, dx));
-      }
     }
+  }
+  for(const {x,z,nx,nz,dx,dz} of streetLamps(data)){
+    lamp(x,z,nx,nz);
+    const bx=x+dx*4.5+nx*.5,bz=z+dz*4.5+nz*.5;
+    if(stats.lamps%3===0&&clear(bx,bz,1.3))bench(bx,bz,-Math.atan2(dz,dx));
   }
 
   // Subtle stone joints and reeds make the water edge readable at pedestrian height.

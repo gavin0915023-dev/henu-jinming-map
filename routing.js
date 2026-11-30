@@ -90,7 +90,7 @@ function simplifyPath(points,clear) {
   return out;
 }
 
-export function createCampusRouter(data,{space=freeSpace,walkLinks=[]}={}) {
+export function createCampusRouter(data,{space=freeSpace,walkLinks=[],joinGaps=true,attachSlack=8}={}) {
   let graph = null;
 
   function buildGraph() {
@@ -195,8 +195,8 @@ export function createCampusRouter(data,{space=freeSpace,walkLinks=[]}={}) {
         return;
       }
       if (!space.clear(nodes[u],nodes[v])) return;
-      adj[u].push({ to: v, cost });
-      adj[v].push({ to: u, cost });
+      adj[u].push({ to: v, cost, length:dist });
+      adj[v].push({ to: u, cost, length:dist });
     }
 
     for (const seg of rawSegs) {
@@ -231,7 +231,7 @@ export function createCampusRouter(data,{space=freeSpace,walkLinks=[]}={}) {
       compId++;
     }
     const mainComp = compSizes.indexOf(Math.max(...compSizes));
-    for (let i = 0; i < nodes.length; i++) {
+    for (let i = 0; joinGaps && i < nodes.length; i++) {
       if (comp[i] === mainComp) continue;
       const [x, z] = nodes[i];
       let best = -1, bestD2 = 16 * 16;
@@ -282,22 +282,22 @@ export function createCampusRouter(data,{space=freeSpace,walkLinks=[]}={}) {
 
   // Attach to the middle of a path, rather than detouring through its nearest
   // intersection. Only short, unobstructed approaches to the nearest lanes
-  // are eligible; internal graph edges keep their original sidewalk weights.
-  function attachments(p){
+  // are eligible. Choose the same metric for these virtual edges as for roads.
+  function attachments(p,shortest){
     const candidates=[],nodes=new Map();
     for(const s of projections(p)){
-      if(s.gap>65||(candidates.length&&s.gap>candidates[0].gap+8))break;
+      if(s.gap>65||(candidates.length&&s.gap>candidates[0].gap+attachSlack))break;
       if(!space.clear(p,s.p))continue;
       candidates.push(s);
       for(const [id,along] of [[s.e.u,s.along],[s.e.v,1-s.along]]){
-        const cost=s.gap*1.2+s.e.cost*along;
+        const cost=shortest?s.gap+s.e.length*along:s.gap*1.2+s.e.cost*along;
         if(!nodes.has(id)||cost<nodes.get(id).cost)nodes.set(id,{to:id,cost,via:[s.p]});
       }
     }
     return {candidates,nodes};
   }
 
-  function findRoute(from, to) {
+  function findRoute(from, to, {metric='walk'}={}) {
     if(from?.length!==2||to?.length!==2||!from.every(Number.isFinite)||!to.every(Number.isFinite)||
       space.blocked(...from)||space.blocked(...to))return null;
     const result=raw=>{
@@ -305,14 +305,14 @@ export function createCampusRouter(data,{space=freeSpace,walkLinks=[]}={}) {
       return {points,distance,minutes:distance?Math.max(1,Math.round(distance/WALK_SPEED)):0};
     };
     if(dist(from,to)<1&&space.clear(from,to))return result([from,to]);
-    const {nodes,adj}=buildGraph(),start=nodes.length,goal=start+1;
-    const first=attachments(from),last=attachments(to);
+    const {nodes,adj}=buildGraph(),start=nodes.length,goal=start+1,shortest=metric==='distance';
+    const first=attachments(from,shortest),last=attachments(to,shortest);
     if(!first.nodes.size||!last.nodes.size)return null;
     const goals=new Map(last.candidates.map(s=>[s.e,s]));
     let sameLane=null;
     for(const a of first.candidates){
       const b=goals.get(a.e);if(!b)continue;
-      const cost=(a.gap+b.gap)*1.2+a.e.cost*Math.abs(a.along-b.along);
+      const cost=(a.gap+b.gap)*(shortest?1:1.2)+(shortest?a.e.length:a.e.cost)*Math.abs(a.along-b.along);
       if(!sameLane||cost<sameLane.cost)sameLane={to:goal,cost,via:[a.p,b.p]};
     }
     const startEdges=[...first.nodes.values()];
@@ -321,12 +321,12 @@ export function createCampusRouter(data,{space=freeSpace,walkLinks=[]}={}) {
     const heap = new MinHeap();
     score[start]=0;
     heap.push([0,start,0]);
-    const relax=(u,e)=>{
-      const cost=score[u]+e.cost;
+    const relax=(u,e,edgeCost=e.cost)=>{
+      const cost=score[u]+edgeCost;
       if(cost>=score[e.to])return;
       score[e.to]=cost;
       prev[e.to]={u,via:e.via};
-      const h=e.to===goal?0:dist(nodes[e.to],to)*.95;
+      const h=e.to===goal?0:dist(nodes[e.to],to)*(shortest?1:.95);
       heap.push([cost+h,e.to,cost]);
     };
     while (heap.size) {
@@ -341,7 +341,8 @@ export function createCampusRouter(data,{space=freeSpace,walkLinks=[]}={}) {
         }
         return result(route.reverse());
       }
-      for(const edge of u===start?startEdges:adj[u])relax(u,edge);
+      for(const edge of u===start?startEdges:adj[u])
+        relax(u,edge,shortest&&u!==start?edge.length:edge.cost);
       const end=last.nodes.get(u);
       if(end)relax(u,{...end,to:goal});
     }
