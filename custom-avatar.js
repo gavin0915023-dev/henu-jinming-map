@@ -391,23 +391,142 @@ function createBoneDriver(model) {
     childBone.getWorldPosition(b);
     const v = b.sub(a).applyQuaternion(invModelQ);
     const horiz = Math.abs(v.x), down = -v.y;
-    const fromVertical = Math.atan2(horiz, Math.max(.001, down)); // 90° (~1.57) for T-pose, ~45° (.78) for MMD A-pose
-    return clamp(fromVertical - .40, 0, 1.15);
+    const fromVertical = Math.atan2(horiz, Math.max(.001, down)); // 90° (~1.57) for T-pose, ~36° (.63) for A-pose
+    return clamp(fromVertical - .46, 0, 1.10);
   }
 
   return { register, setModelAngles, resetAll, measureArmDrop, restData };
 }
 
+let _animeRamp = null;
+function getAnimeToonRamp() {
+  if (_animeRamp) return _animeRamp;
+  // Crisp 3-step studio anime cel ramp (preserves delicate skirt fold depth without grey mud!)
+  const vals = [148, 212, 255];
+  const data = new Uint8Array(vals.length * 4);
+  vals.forEach((v, i) => { data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = v; data[i * 4 + 3] = 255; });
+  const tex = new T.DataTexture(data, vals.length, 1, T.RGBAFormat);
+  tex.minFilter = tex.magFilter = T.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  _animeRamp = tex;
+  return tex;
+}
+
+function upgradeAnimeToonMaterials(meshes) {
+  const isAnime = meshes.some(m => {
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    return mats.some(mt => /^Mat_(Face|Outline_Skin|Outline_Hair|Sheer)$/.test(mt?.name || ''));
+  });
+  if (!isAnime) return false;
+  const ramp = getAnimeToonRamp();
+  // Soft colored anime ink outlines (miHoYo style: warm rose-plum / berry-rose / pastel violet — NEVER harsh black!)
+  const outlineColors = {
+    Mat_Outline_Skin: '#854e66',
+    Mat_Outline_Hair: '#a84778',
+    Mat_Outline_Dress: '#755ca4'
+  };
+  for (const mesh of meshes) {
+    const srcMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const nextMats = srcMats.map(m => {
+      if (!m) return m;
+      const n = m.name || '';
+      if (n.startsWith('Mat_Outline')) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        const out = new T.MeshBasicMaterial({
+          color: new T.Color(outlineColors[n] || '#7c4e6c'),
+          side: T.FrontSide,
+          toneMapped: false
+        });
+        out.name = n;
+        m.dispose?.();
+        return out;
+      }
+      if (n === 'Mat_Sheer') {
+        mesh.castShadow = false;
+        const sheer = new T.MeshToonMaterial({
+          color: new T.Color('#dcd4f0'),
+          map: m.map ?? null,
+          gradientMap: ramp,
+          transparent: true,
+          opacity: .90,
+          depthWrite: false,
+          side: T.DoubleSide,
+          emissive: new T.Color('#ffffff'),
+          emissiveMap: m.map ?? null,
+          emissiveIntensity: .32
+        });
+        sheer.name = n;
+        m.dispose?.();
+        return sheer;
+      }
+      // Use emissiveMap (multiplied by actual texture!) instead of flat white emissive so
+      // dark eyelashes, sparkling violet irises, nose/smile ink lines & gold embroidery stay 100% razor-crisp!
+      const preset = {
+        Mat_Face:    { col: '#cfc6c8', ei: .34, side: T.FrontSide },
+        Mat_Skin:    { col: '#e2ccc6', ei: .16, side: T.FrontSide },
+        Mat_Body:    { col: '#d4cad0', ei: .22, side: T.FrontSide },
+        Mat_Hair:    { col: '#d2c2cc', ei: .28, side: T.DoubleSide },
+        Mat_Dress:   { col: '#cec8dc', ei: .22, side: T.DoubleSide },
+        Mat_Violet:  { col: '#9e7ce2', ei: .18, side: T.DoubleSide },
+        Mat_Crystal: { col: '#dff0ff', ei: .26, side: T.DoubleSide },
+        Mat_Gold:    { col: '#ecc672', ei: .24, side: T.FrontSide },
+      }[n];
+      if (!preset) return m;
+      const hasMap = Boolean(m.map);
+      const toon = new T.MeshToonMaterial({
+        color: new T.Color(preset.col),
+        map: m.map ?? null,
+        gradientMap: ramp,
+        side: preset.side,
+        emissive: new T.Color(hasMap ? '#ffffff' : preset.col),
+        emissiveMap: m.map ?? null,
+        emissiveIntensity: preset.ei
+      });
+      toon.name = n;
+      m.dispose?.();
+      return toon;
+    });
+    mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+  }
+  return true;
+}
+
+function classifySecondaryBone(bone, depth) {
+  const n = bone.name.toLowerCase();
+  const phase = (bone.name.length * .73 + depth * .68) % (Math.PI * 2);
+  let kind = 'back', side = 0;
+  if (/skirt_fl/.test(n)) { kind = 'skirt_front'; side = 1; }
+  else if (/skirt_fr/.test(n)) { kind = 'skirt_front'; side = -1; }
+  else if (/skirt_f/.test(n)) { kind = 'skirt_front'; side = 0; }
+  else if (/skirt_l/.test(n)) { kind = 'skirt_side'; side = 1; }
+  else if (/skirt_r/.test(n)) { kind = 'skirt_side'; side = -1; }
+  else if (/skirt_bl/.test(n)) { kind = 'skirt_back'; side = 1; }
+  else if (/skirt_br/.test(n)) { kind = 'skirt_back'; side = -1; }
+  else if (/skirt_b/.test(n)) { kind = 'skirt_back'; side = 0; }
+  else if (/ribbon_train_l/.test(n)) { kind = 'train'; side = 1; }
+  else if (/ribbon_train_r/.test(n)) { kind = 'train'; side = -1; }
+  else if (/veil_l/.test(n)) { kind = 'veil'; side = 1; }
+  else if (/veil_r/.test(n)) { kind = 'veil'; side = -1; }
+  else if (/hair_side_l/.test(n)) { kind = 'hair_side'; side = 1; }
+  else if (/hair_side_r/.test(n)) { kind = 'hair_side'; side = -1; }
+  else if (/hair_back_l/.test(n)) { kind = 'hair_back'; side = 1; }
+  else if (/hair_back_r/.test(n)) { kind = 'hair_back'; side = -1; }
+  else if (/hair_back/.test(n)) { kind = 'hair_back'; side = 0; }
+  return { bone, depth, phase, kind, side };
+}
+
 function collectSecondaryBones(model, coreSet) {
   const secondary = [];
-  const pat = /髪|hair|ツイン|テール|ポニ|ロング|もみあげ|前髪|後髪|横髪|裙|スカート|skirt|リボン|ribbon|マント|cape|veil|ベール|袖|sleeve|飘带|帯|フリル|lace|coat|尾|wing|羽|飾り|アクセ|花|bow/i;
+  const pat = /髪|hair|ツイン|テール|ポニ|ロング|もみあげ|前髪|後髪|横髪|裙|スカート|skirt|リボン|ribbon|train|マント|cape|veil|ベール|袖|sleeve|飘带|帯|フリル|lace|coat|尾|wing|羽|飾り|アクセ|花|bow/i;
   const exclude = /腕|ひじ|手|指|足|ひざ|肩|腰|胸|首|頭|目|眉|mouth|eye|brow|ik|つま先|センター|グルーブ|全ての親|spine|hips|pelvis|leg|thigh|calf|arm|hand|finger|foot|toe|neck|head/i;
   model.traverse(obj => {
     if (!obj.isBone || !obj.name || coreSet.has(obj)) return;
     if (pat.test(obj.name) && !exclude.test(obj.name)) {
       let depth = 0, p = obj.parent;
       while (p && p.isBone && pat.test(p.name || '')) { depth++; p = p.parent; }
-      secondary.push({ bone: obj, depth: Math.min(depth, 5), phase: (obj.name.length * .73 + depth * .55) % (Math.PI * 2) });
+      secondary.push(classifySecondaryBone(obj, Math.min(depth, 5)));
     }
   });
   return secondary.slice(0, 64);
@@ -442,6 +561,7 @@ function buildAvatarRig({ model, label, isMmd = false, isVrm0 = false, clips = [
       meshes.push(obj);
     }
   });
+  const isAnimeToon = upgradeAnimeToonMaterials(meshes);
 
   // Normalize height to 1.68m, center X/Z, and plant soles cleanly at y = 0.
   model.updateMatrixWorld(true);
@@ -609,43 +729,76 @@ function buildAvatarRig({ model, label, isMmd = false, isVrm0 = false, clips = [
       const rFootX = grounded ? -rThighX * .28 - rKneeX * .32 : .18;
 
       const armSwing = (.38 + .36 * run) * amp;
-      const lArmX = grounded ? w * armSwing : -.42;
-      const rArmX = grounded ? -w * armSwing : -.42;
-      const lElbowX = -.16 - Math.max(0, -w) * (.32 + .42 * run) * amp - .25 * air;
-      const rElbowX = -.16 - Math.max(0, w) * (.32 + .42 * run) * amp - .25 * air;
-      const armSpread = .08 * amp + .18 * air;
+      const idlePoise = (1 - amp) * (1 - air);
+      const lArmX = grounded ? (w * armSwing - .07 * idlePoise) : -.42;
+      const rArmX = grounded ? (-w * armSwing - .04 * idlePoise) : -.42;
+      const lElbowX = -.18 - .14 * idlePoise - Math.max(0, -w) * (.32 + .42 * run) * amp - .25 * air;
+      const rElbowX = -.18 - .10 * idlePoise - Math.max(0, w) * (.32 + .42 * run) * amp - .25 * air;
+      const armSpread = .08 * amp + .18 * air + .04 * Math.sin(time * 1.4) * idlePoise;
 
-      setBone(bones.center, (.03 * run * amp), w * .06 * amp, w * .025 * amp);
-      setBone(bones.spine, .022 * idleBreath * (1 - amp) + (.04 + .08 * run) * amp, -w * .08 * amp, 0);
-      setBone(bones.chest, .018 * idleBreath * (1 - amp), -w * .05 * amp, 0);
-      setBone(bones.neck, -.012 * idleBreath * (1 - amp), 0, 0);
-      setBone(bones.head, -.02 * idleBreath * (1 - amp) - .05 * run * amp, Math.sin(time * .65) * .07 * (1 - amp), Math.sin(time * .48) * .025 * (1 - amp));
+      // Lively contrapposto idle weight shift + gentle curious head tilt + natural breathing
+      const hipShift = Math.sin(time * 1.1) * .028 * idlePoise;
+      setBone(bones.center, (.03 * run * amp), w * .06 * amp + hipShift * .8, w * .025 * amp + hipShift);
+      setBone(bones.spine, .024 * idleBreath * idlePoise + (.04 + .08 * run) * amp, -w * .08 * amp - hipShift * .6, -hipShift * .65);
+      setBone(bones.chest, .020 * idleBreath * idlePoise, -w * .05 * amp, -hipShift * .35);
+      setBone(bones.neck, -.012 * idleBreath * idlePoise, 0, 0);
+      setBone(bones.head, -.022 * idleBreath * idlePoise - .05 * run * amp, Math.sin(time * .62) * .085 * idlePoise, (.038 + Math.sin(time * .46) * .032) * idlePoise);
 
       setBone(bones.lShoulder, 0, 0, -.05 * (1 - air));
       setBone(bones.rShoulder, 0, 0, .05 * (1 - air));
-      setBone(bones.lArm, lArmX, .06 * (1 - amp), -(armDropL - armSpread));
-      setBone(bones.rArm, rArmX, -.06 * (1 - amp), (armDropR - armSpread));
-      setBone(bones.lFore, lElbowX, -.12, 0);
-      setBone(bones.rFore, rElbowX, .12, 0);
+      setBone(bones.lArm, lArmX, .08 * idlePoise, -(armDropL - armSpread));
+      setBone(bones.rArm, rArmX, -.08 * idlePoise, (armDropR - armSpread));
+      setBone(bones.lFore, lElbowX, -.16, 0);
+      setBone(bones.rFore, rElbowX, .16, 0);
 
-      setBone(bones.lLeg, lThighX, 0, -.025);
-      setBone(bones.rLeg, rThighX, 0, .025);
+      setBone(bones.lLeg, lThighX, 0, -.022);
+      setBone(bones.rLeg, rThighX, 0, .022);
       setBone(bones.lKnee, lKneeX, 0, 0);
       setBone(bones.rKnee, rKneeX, 0, 0);
       setBone(bones.lFoot, lFootX, 0, 0);
       setBone(bones.rFoot, rFootX, 0, 0);
 
-      // Gentle damped secondary sway on hair, skirt, ribbons & veil bones
-      const targetBack = clamp((.18 + .32 * run) * amp + Math.max(0, -(p.velY ?? 0)) * .035, 0, .62);
-      const targetSide = clamp((p.turnRate ?? 0) * .12, -.35, .35);
-      const k = Math.min(1, dt * 7);
+      // Lively directional cloth, petal skirt, gossamer train, veil & hair wave physics!
+      const fallLift = clamp(Math.max(0, -(p.velY ?? 0)) * .045 + air * .12, 0, .48);
+      const targetBack = clamp((.20 + .36 * run) * amp + fallLift * .5, 0, .68);
+      const targetSide = clamp((p.turnRate ?? 0) * .15, -.42, .42);
+      const k = Math.min(1, dt * 8);
       swayBack += (targetBack - swayBack) * k;
       swaySide += (targetSide - swaySide) * k;
+
+      const lFwdLift = Math.max(0, -lThighX);
+      const rFwdLift = Math.max(0, -rThighX);
+      const maxFwdLift = Math.max(lFwdLift, rFwdLift);
+
       for (const s of secondary) {
-        const gain = .55 + s.depth * .16;
-        const breeze = Math.sin(time * 2.2 + s.phase) * (.035 + .05 * amp) * gain;
-        const lagWave = Math.sin(phase * Math.PI * 2 - s.depth * .6 + s.phase) * .08 * amp * gain;
-        setBone(s.bone, (swayBack + breeze + lagWave) * gain, 0, (swaySide + breeze * .6) * gain);
+        const chainGain = .58 + s.depth * .24;
+        // Travelling breeze wave down every cloth/hair chain -> visibly airy & lively even at rest!
+        const breezeWave = Math.sin(time * 2.35 - s.depth * .85 + s.phase);
+        const breezeSub = Math.cos(time * 1.45 - s.depth * .55 + s.phase * 1.3);
+        const strideWave = Math.sin(phase * Math.PI * 2 - s.depth * .75 + s.phase) * (.07 + .05 * run) * amp;
+
+        if (s.kind === 'skirt_front') {
+          const legClear = (s.side > 0 ? lFwdLift : s.side < 0 ? rFwdLift : maxFwdLift) * .78;
+          const liftOut = -(legClear + fallLift * .55 + (.045 + .035 * breezeWave) * (1 - amp * .3)) * chainGain;
+          setBone(s.bone, liftOut, 0, (swaySide * .5 + s.side * (.04 + .03 * breezeSub)) * chainGain);
+        } else if (s.kind === 'skirt_side') {
+          const bloom = s.side * (.06 + .08 * amp + fallLift * .55 + .045 * breezeWave) * chainGain;
+          setBone(s.bone, (swayBack * .45 + strideWave) * chainGain, 0, bloom + swaySide * .8 * chainGain);
+        } else if (s.kind === 'skirt_back') {
+          const flare = (swayBack * .85 + fallLift * .55 + .065 + .048 * breezeWave + strideWave) * chainGain;
+          setBone(s.bone, flare, 0, (swaySide * .8 + s.side * .04 * breezeSub) * chainGain);
+        } else if (s.kind === 'train' || s.kind === 'veil') {
+          const flutter = (.085 * breezeWave + .042 * breezeSub) * (1 + .55 * amp) * chainGain;
+          const trail = (swayBack * 1.15 + fallLift * .65 + .05 + strideWave) * chainGain;
+          setBone(s.bone, trail + flutter, .04 * breezeSub * chainGain, (swaySide * 1.05 + .055 * breezeSub + s.side * .04 * amp) * chainGain);
+        } else if (s.kind === 'hair_side') {
+          const sway = (.045 * breezeWave + swayBack * .55) * chainGain;
+          setBone(s.bone, sway, 0, (swaySide * .7 + s.side * (.03 + .03 * breezeSub)) * chainGain);
+        } else {
+          // Flowing wavy back hair chains
+          const hairWave = (.055 * breezeWave + .028 * breezeSub) * (1 + .45 * amp) * chainGain;
+          setBone(s.bone, (swayBack * .95 + fallLift * .55 + strideWave) * chainGain + hairWave, 0, (swaySide * .95 + .04 * breezeSub) * chainGain);
+        }
       }
     }
 
@@ -660,13 +813,13 @@ function buildAvatarRig({ model, label, isMmd = false, isVrm0 = false, clips = [
       }
       for (const fm of faceMorphs) {
         if (fm.blink >= 0) fm.mesh.morphTargetInfluences[fm.blink] = blinkVal;
-        if (fm.smile >= 0) fm.mesh.morphTargetInfluences[fm.smile] = .18;
+        if (fm.smile >= 0) fm.mesh.morphTargetInfluences[fm.smile] = .26;
       }
     }
   }
 
   return {
-    root, meshes, label, isCustom: true, isMmd,
+    root, meshes, label, isCustom: true, isMmd, isAnimeToon,
     setFirstPerson, reset, update, loadVmd, clearVmd,
     hasVmd() { return Boolean(mmdHelper); },
     setVisible(v) { root.visible = Boolean(v); },
@@ -679,7 +832,7 @@ function buildAvatarRig({ model, label, isMmd = false, isVrm0 = false, clips = [
           for (const m of mats) {
             if (!m) continue;
             for (const key of ['map', 'matcap', 'gradientMap', 'normalMap', 'emissiveMap', 'alphaMap']) {
-              m[key]?.dispose?.();
+              if (m[key] && m[key] !== _animeRamp) m[key].dispose?.();
             }
             m.dispose?.();
           }

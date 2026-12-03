@@ -36,14 +36,27 @@ for(const [x,y,z,c,i] of [[-2.4,3,-2.7,0xffeadf,2.15],[2,2,1.6,0xe8d9ff,1.68]]){
 }
 let actor=createPlayerAvatar({coarse:!renderer});scene.add(actor.root);actor.setVisible(true);actor.setFirstPerson(false);
 const raster=makeAvatarRasterizer(),layer=document.createElement('canvas');
-let pose='idle',near=false,paused=matchMedia('(prefers-reduced-motion: reduce)').matches,az=-.44,tilt=.09;
-let dist=3.96,focus=.87,goalDist=dist,goalFocus=focus,prev=0,drag=null,dirty=true,w=0,h=0;
+let pose='idle',near=false,paused=matchMedia('(prefers-reduced-motion: reduce)').matches,az=-.32,tilt=.08;
+let dist=3.85,focus=.88,goalDist=dist,goalFocus=focus,prev=0,drag=null,dirty=true,w=0,h=0;
 function step(dt){
   const speed=pose==='walk'?WALK_PACE:pose==='run'?RUN_PACE:0;
   actor.update({x:0,z:0,groundY:0,yaw:0,camYaw:0,pitch:0,eyeHeight:1.68,
     jumpY:0,landDip:0,velY:0,grounded:true,sprinting:pose==='run',speed,distance:speed*dt,dt});
 }
 for(let i=0;i<198;i++)step(1/60);
+if(renderer&&location.protocol!=='file:'){
+  fetch('../assets/avatar/manifest.json',{cache:'no-cache'}).then(r=>r.ok?r.json():null).then(async m=>{
+    if(!m?.model)return;
+    const url='../assets/avatar/'+String(m.model).replace(/^\/+/,'');
+    const vmdUrl=m.vmd?'../assets/avatar/'+String(m.vmd).replace(/^\/+/,'') : null;
+    const next=await loadCustomAvatar(url,m.label||'爱莉希雅「真我·人之律者」',{vmdUrl});
+    if(actor?.isCustom)return;
+    scene.remove(actor.root);actor.dispose?.();
+    actor=next;scene.add(actor.root);actor.setVisible(true);actor.setFirstPerson(false);
+    for(let i=0;i<30;i++)step(1/60);
+    dirty=true;
+  }).catch(()=>{});
+}
 async function importEntries(entries){
   if(!entries?.length||!renderer)return;
   if(entries.length===1&&/\.vmd$/i.test(entries[0].path)&&actor?.loadVmd){
