@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>爱莉希雅 · 真我之形</title><!--license-->
+<style>
+:root{color:#45384b;font-family:"Segoe UI","Microsoft YaHei",sans-serif;--line:#7d63784d}*{box-sizing:border-box}
+html,body{height:100%;margin:0}body{background:#efeaf0;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header,footer,nav{display:flex;align-items:center}header{justify-content:space-between;padding:14px clamp(14px,4vw,70px);border-bottom:1px solid var(--line);gap:12px}h1{font:500 clamp(18px,2.35vw,27px)/1.2 "STSong","SimSun",serif;margin:0;letter-spacing:.08em}h1 span{font-family:"Microsoft YaHei",sans-serif;font-size:.54em;letter-spacing:.13em;padding-left:8px;color:#786878}header small{color:#766a79;font:500 10px/1.5 "Segoe UI",sans-serif;letter-spacing:.17em}
+main{min-height:0;position:relative;background:radial-gradient(ellipse at 47% 42%,#ded5e2 0,#c5bccc 62%,#aa9fb5 100%);overflow:hidden}
+canvas{width:100%;height:100%;display:block;touch-action:none;outline:none}#loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;font-size:14px}#loading[hidden]{display:none}
+footer{justify-content:center;flex-wrap:wrap;padding:9px max(8px,3vw);gap:8px 19px;border-top:1px solid var(--line)}nav{gap:3px;padding:3px;border:1px solid var(--line);border-radius:25px;max-width:100%}button{background:transparent;border:0;color:inherit;font:inherit;cursor:pointer;line-height:1;padding:9px 13px;border-radius:20px;white-space:nowrap}button:focus-visible,canvas:focus-visible{outline:2px solid #6f4882;outline-offset:-2px}button[aria-pressed=true]{background:#67506e;color:#fff}footer{font-size:13px}footer small{color:#746678;white-space:nowrap}#pose{border:1px solid var(--line)}.plate{display:block}.plate main{height:100%}.plate header,.plate footer{display:none}@media(max-width:600px){header{padding:10px 15px}header small,footer small{display:none}button{padding:8px 9px}footer{gap:6px;font-size:12px}}
+</style><script type="importmap">/*IMPORTS*/</script></head>
+<body><header><h1>爱莉希雅 <span>真我·人之律者</span></h1><small>ELYSIA &nbsp; / &nbsp; CHARACTER STUDY</small></header>
+<main><canvas id="stage" aria-label="可拖动旋转的三维角色" tabindex="0"></canvas><div id="loading" role="status">正在打开模型…</div></main>
+<footer><nav aria-label="视角"><button data-view="front">正面</button><button data-view="quarter">斜侧</button><button data-view="back">背面</button><button data-view="face">面部</button></nav><button id="pose" aria-pressed="false">绑定姿势</button><small>拖动环看 · 滚轮或双指缩放</small></footer>
+<script type="application/octet-stream" id="model">/*GLB*/</script>
+<script type="module">
+import * as T from 'three';import {GLTFLoader} from 'gltf-loader';import {OrbitControls} from 'orbit-controls';
+const q=new URLSearchParams(location.search);if(q.has('plate'))document.body.classList.add('plate');
+const el=document.querySelector('canvas'),status=document.querySelector('#loading'),main=document.querySelector('main');
+const views={front:0,quarter:-.50,back:Math.PI-.19,face:.035};
+try{
+const raw=atob(document.querySelector('#model').textContent.trim()),bytes=Uint8Array.from(raw,s=>s.charCodeAt(0));
+const gltf=await new GLTFLoader().parseAsync(bytes.buffer,'');const character=gltf.scene;
+const renderer=new T.WebGLRenderer({canvas:el,antialias:true,alpha:true,preserveDrawingBuffer:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));renderer.outputColorSpace=T.SRGBColorSpace;
+const scene=new T.Scene();scene.add(character);scene.add(new T.HemisphereLight(0xfff6f3,0xd1bdd7,1.58));
+for(const [pos,color,power] of [[[-2.3,3.6,3.4],0xfff3ee,1.58],[[2.5,2.1,.75],0xe6e1ff,.76],[[1,2,-3],0xffe6f9,1.05]]){
+  const l=new T.DirectionalLight(color,power);l.position.set(...pos);scene.add(l);
+}
+const camera=new T.OrthographicCamera(-1,1,1,-1,.01,30),ctrl=new OrbitControls(camera,el);
+ctrl.enablePan=false;ctrl.minZoom=.5;ctrl.maxZoom=3;ctrl.minPolarAngle=.25;ctrl.maxPolarAngle=Math.PI-.25;
+const draw=()=>renderer.render(scene,camera);ctrl.addEventListener('change',draw);
+character.updateMatrixWorld(true);const bounds=new T.Box3().setFromObject(character,true),size=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
+const head=character.getObjectByName('Elysia_Head'),hb=head?new T.Box3().setFromObject(head,true):null;
+const headCenter=hb?hb.getCenter(new T.Vector3()):new T.Vector3(center.x,bounds.max.y-size.y*.1,center.z);
+const headSize=hb?hb.getSize(new T.Vector3()):new T.Vector3(.18,.24,.2);
+const angles=/*POSE*/;
+const stance=Object.entries(angles).map(([name,[pitch,tilt]])=>{
+  const b=character.getObjectByName(name);if(!b)return null;
+  const basis=b.getWorldQuaternion(new T.Quaternion());
+  const turn=new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),pitch*Math.PI/180);
+  turn.multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),-tilt*Math.PI/180));
+  return {b,bind:b.quaternion.clone(),delta:basis.clone().invert().multiply(turn).multiply(basis)};
+}).filter(Boolean);let rawPose=false,view='front';
+function pose(raw){
+  stance.forEach(({b,bind,delta})=>{b.quaternion.copy(bind);if(!raw)b.quaternion.multiply(delta);});
+  character.updateMatrixWorld(true);rawPose=raw;document.querySelector('#pose').setAttribute('aria-pressed',String(raw));draw();
+}
+function project(){
+  const w=main.clientWidth,h=main.clientHeight,aspect=w/h;
+  const height=view==='face'?Math.max(headSize.y*2.12,headSize.x*1.9/aspect):Math.max(size.y*1.09,Math.hypot(size.x,size.z)*1.05/aspect);
+  camera.top=height/2;camera.bottom=-height/2;camera.left=-height*aspect/2;camera.right=height*aspect/2;
+  camera.updateProjectionMatrix();renderer.setSize(w,h,false);draw();
+}
+function setView(name){
+  if(!(name in views))name='front';view=name;const a=views[name];
+  const t=view==='face'?headCenter.clone().add(new T.Vector3(0,-headSize.y*.26,0)):center.clone();
+  camera.zoom=1;ctrl.target.copy(t);camera.position.copy(t).add(new T.Vector3(Math.sin(a)*4,.04,Math.cos(a)*4));ctrl.update();project();
+  document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===name)));
+}
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>setView(b.dataset.view));
+document.querySelector('#pose').onclick=()=>pose(!rawPose);
+el.addEventListener('keydown',e=>{if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;e.preventDefault();const d=camera.position.clone().sub(ctrl.target).applyAxisAngle(new T.Vector3(0,1,0),e.key==='ArrowLeft'?-.14:.14);camera.position.copy(ctrl.target).add(d);ctrl.update();});
+new ResizeObserver(project).observe(main);pose(false);setView(q.get('view')??'front');status.hidden=true;
+let meshCount=0,bones=0;character.traverse(o=>{meshCount+=Number(!!o.isMesh);bones+=Number(!!o.isBone)});
+window.characterStudy={setView,pose,draw,meshCount,bones,sha256:'/*SHA256*/',handSpan:()=>{const a=character.getObjectByName('left_hand'),b=character.getObjectByName('right_hand');return a&&b?Math.abs(a.getWorldPosition(new T.Vector3()).x-b.getWorldPosition(new T.Vector3()).x):null;}};
+}catch(e){status.textContent='模型未能显示：'+e.message;console.error(e);}
+</script></body></html>

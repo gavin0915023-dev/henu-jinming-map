@@ -1,0 +1,11 @@
+{
+  "left_upper_arm": [0, 19],
+  "right_upper_arm": [0, -14],
+  "left_lower_arm": [-5, 0],
+  "right_lower_arm": [3, 0],
+  "left_upper_leg": [-6, 2.5],
+  "right_upper_leg": [3, -1.4],
+  "left_lower_leg": [2, 0],
+  "left_foot": [4, 0],
+  "right_foot": [-3, 0]
+}
