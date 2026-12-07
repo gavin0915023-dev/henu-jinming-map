@@ -1,10 +1,10 @@
 // node scripts/blender/capture_elysia.mjs [directory containing Elysia-Viewer.html]
 import {readFile,writeFile,mkdtemp,rm,access} from 'node:fs/promises';
 import {tmpdir} from 'node:os';import {dirname,join,resolve} from 'node:path';
-import {fileURLToPath,pathToFileURL} from 'node:url';import {spawn} from 'node:child_process';
+import {fileURLToPath,pathToFileURL} from 'node:url';import {spawn,spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-const here=dirname(fileURLToPath(import.meta.url)),dir=resolve(process.argv[2]??join(here,'../../verification/elysia-reference'));
+const here=dirname(fileURLToPath(import.meta.url)),dir=resolve(process.argv.slice(2).find(a=>!a.startsWith('--'))??join(here,'../../verification/elysia-reference'));
 const urls=pathToFileURL(join(dir,'Elysia-Viewer.html'));urls.searchParams.set('plate','1');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const browserPaths=[process.env.CHROME_PATH,'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean);
@@ -34,14 +34,35 @@ try{
   await cmd('Page.navigate',{url:urls.href});
   let ready;for(let i=0;i<150&&!ready;i++){if(errors.length)throw Error(errors.join('\n'));ready=await ev('!!window.characterStudy');if(!ready)await delay(160)}
   if(!ready)throw Error('No embedded GLB loaded: '+await ev('document.body.innerText.slice(-250)'));
-  const state=await ev(`(()=>{const s=characterStudy;s.pose(true);const bind=s.handSpan();s.pose(false);return {meshCount:s.meshCount,bones:s.bones,sha256:s.sha256,bind,relaxed:s.handSpan()}})()`);
-  assert(state.meshCount>0&&state.bones>0);assert(state.relaxed>0&&state.relaxed<state.bind,'Arms move toward the torso.');
+  const {meshCount,bones,sha256,duration,opening,bind,pose,inhale,loop}=await ev(`(()=>{const s=characterStudy;s.pose(true);const bind=s.joints();s.pose(false);const pose=s.joints();s.seek(1.25);const inhale=s.joints();s.seek(s.duration);const loop=s.joints();s.pose(false);return {meshCount:s.meshCount,bones:s.bones,sha256:s.sha256,duration:s.duration,opening:s.opening,bind,pose,inhale,loop}})()`);
+  const delta=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
+  const bend=(a,b,c)=>{const u=b.map((v,i)=>v-a[i]),v=c.map((x,i)=>x-b[i]);return Math.acos(Math.max(-1,Math.min(1,u.reduce((s,x,i)=>s+x*v[i],0)/(Math.hypot(...u)*Math.hypot(...v)))))*180/Math.PI};
+  const state={meshCount,bones,sha256,duration,gestureElbow:bend(pose.right_upper_arm,pose.right_lower_arm,pose.right_hand),supportKnee:bend(pose.left_upper_leg,pose.left_lower_leg,pose.left_foot),freeKnee:bend(pose.right_upper_leg,pose.right_lower_leg,pose.right_foot),handHeightDifference:pose.right_hand[1]-pose.left_hand[1]};
+  assert.equal(bones,92);assert(meshCount>0&&Math.abs(duration-5)<1e-5);
+  assert(state.gestureElbow>47&&state.gestureElbow<125&&state.handHeightDifference>.18,'The offered hand is distinctly raised and the elbow bent.');
+  assert(state.freeKnee>state.supportKnee+10&&state.supportKnee>2,'Weight-bearing and free legs should read differently.');
+  assert(Math.abs(bind.right_hand[1]-bind.left_hand[1])<1e-4&&delta(bind.right_hand,pose.right_hand)>.18,'Neutral pose is recoverable.');
+  for(const n of Object.keys(pose)){assert(delta(pose[n],opening[n])<.00015,'Default GLB matches the first animated frame: '+n);assert(delta(pose[n],loop[n])<.00015,'Loop closes: '+n)}
+  assert(delta(inhale.right_hand,pose.right_hand)>.003&&delta(inhale.left_foot,pose.left_foot)<.0002&&delta(inhale.right_foot,pose.right_foot)<.0002,'Gesture breathes, feet remain planted.');
   const source=await readFile(join(dir,'Elysia-Ego.glb')).catch(e=>{if(e.code!=='ENOENT')throw e;return null});
   if(source)assert.equal(state.sha256,createHash('sha256').update(source).digest('hex'),'Viewer must embed the delivered GLB.');
   for(const view of ['front','quarter','back','face']){
     await ev(`(async()=>{document.querySelector('[data-view="${view}"]').click();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));characterStudy.draw()})()`);
     const shot=await cmd('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(dir,view+'.png'),Buffer.from(shot.data,'base64'));
+  }
+  if(process.argv.includes('--motion')){
+    const frameDir=await mkdtemp(join(profile,'frames-')),fps=15,count=Math.round(duration*fps);
+    await cmd('Emulation.setDeviceMetricsOverride',{width:500,height:660,deviceScaleFactor:1,mobile:false});
+    await ev("characterStudy.setView('quarter')");
+    for(let i=0;i<count;i++){
+      await ev(`(async()=>{characterStudy.seek(${i/fps});await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))})()`);
+      const pic=await cmd('Page.captureScreenshot',{format:'png',fromSurface:true});
+      await writeFile(join(frameDir,String(i).padStart(3,'0')+'.png'),Buffer.from(pic.data,'base64'));
+    }
+    const enc=spawnSync('python',[join(here,'encode_elysia_motion.py'),frameDir,join(dir,'Elysia-Idle.gif'),String(fps)],{windowsHide:true,encoding:'utf8'});
+    if(enc.status!==0)throw Error(enc.stderr||enc.error?.message||'GIF encoding failed.');
+    console.log(enc.stdout.trim());
   }
   await cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await ev("document.body.classList.remove('plate');document.querySelector('[data-view=front]').click()");
@@ -52,6 +73,14 @@ try{
   await ev(`(async()=>{document.body.className='';document.body.innerHTML=${JSON.stringify(sheet)};await Promise.all([...document.images].map(i=>i.decode()));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))})()`);
   const cover=await cmd('Page.captureScreenshot',{format:'jpeg',quality:92,fromSurface:true});
   await writeFile(join(dir,'Elysia-Views.jpg'),Buffer.from(cover.data,'base64'));
+  if(process.env.ELYSIA_BEFORE_FRONT){
+    const old=(await readFile(process.env.ELYSIA_BEFORE_FRONT)).toString('base64');
+    await cmd('Emulation.setDeviceMetricsOverride',{width:1080,height:784,deviceScaleFactor:1,mobile:false});
+    const compare=sheet.slice(0,sheet.indexOf('</style>'))+'section{grid-template-columns:1fr 1fr}img{object-fit:contain;background:#c8c0ce}header{height:42px}</style><header><h1>爱莉希雅<span>站姿对照</span></h1><small>POSE STUDY</small></header><section><figure><img src="data:image/png;base64,'+old+'"><figcaption><i>01</i>原站姿</figcaption></figure><figure><img src="front.png"><figcaption><i>02</i>伸手相邀</figcaption></figure></section>';
+    await ev(`(async()=>{document.body.innerHTML=${JSON.stringify(compare)};await Promise.all([...document.images].map(i=>i.decode()));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))})()`);
+    const pic=await cmd('Page.captureScreenshot',{format:'jpeg',quality:93,fromSurface:true});
+    await writeFile(join(dir,'Elysia-Pose-Compare.jpg'),Buffer.from(pic.data,'base64'));
+  }
   assert.deepEqual(remote,[],'No external resources may be requested');assert.deepEqual(errors,[]);
   console.log(JSON.stringify(state));
 }catch(err){console.error(logs);throw err}finally{

@@ -1,9 +1,8 @@
-"""Editable turntable scene, added only after exporting the rest-pose game model."""
+"""Editable turntable studio, added after exporting the animated character."""
 import math
 import os
-import json
 import bpy
-from mathutils import Quaternion, Vector
+from mathutils import Vector
 
 
 def add_reference_boards(scene, directory):
@@ -104,19 +103,14 @@ def save_studio(rig, directory):
             # Keep one-sided ink from occluding its source in solid modelling mode.
             obj.show_all_edges = False
 
-    with open(os.path.join(os.path.dirname(__file__), 'elysia_pose.json'), encoding='utf-8') as file:
-        portrait_pose = json.load(file)
-    for name,(pitch, tilt) in portrait_pose.items():
-        bone = rig.pose.bones[name]
-        basis = bone.bone.matrix_local.to_quaternion()
-        turn=Quaternion((1,0,0),math.radians(pitch)) @ Quaternion((0,1,0),math.radians(tilt))
-        bone.rotation_quaternion = basis.inverted() @ turn @ basis
+    scene.frame_set(scene.frame_start)
+    focus=rig.pose.bones['head'].matrix @ (rig.data.bones['head'].matrix_local.inverted() @ Vector((0,-.01,1.45)))
 
     for name, loc, target, scale in [
         ('01 · Front', (0,-3,.90), (0,.025,.824), 1.82),
         ('02 · Rear', (0,3,.90), (0,.03,.824), 1.82),
-        ('03 · Three quarter', (-1.23,-2.72,.94), (0,.035,.824), 1.82),
-        ('04 · Portrait', (.045,-2.1,1.49), (0,-.01,1.45), .46)]:
+        ('03 · Three quarter', (1.40,-2.65,.94), (-.027,.01,.824), 1.82),
+        ('04 · Portrait', focus+Vector((.045,-2.09,.04)), focus, .46)]:
         data = bpy.data.cameras.new(name)
         data.type, data.ortho_scale = 'ORTHO', scale
         camera = bpy.data.objects.new(name, data)

@@ -11,13 +11,13 @@ footer{justify-content:center;flex-wrap:wrap;padding:9px max(8px,3vw);gap:8px 19
 </style><script type="importmap">/*IMPORTS*/</script></head>
 <body><header><h1>爱莉希雅 <span>真我·人之律者</span></h1><small>ELYSIA &nbsp; / &nbsp; CHARACTER STUDY</small></header>
 <main><canvas id="stage" aria-label="可拖动旋转的三维角色" tabindex="0"></canvas><div id="loading" role="status">正在打开模型…</div></main>
-<footer><nav aria-label="视角"><button data-view="front">正面</button><button data-view="quarter">斜侧</button><button data-view="back">背面</button><button data-view="face">面部</button></nav><button id="pose" aria-pressed="false">绑定姿势</button><small>拖动环看 · 滚轮或双指缩放</small></footer>
+<footer><nav aria-label="视角"><button data-view="front">正面</button><button data-view="quarter">斜侧</button><button data-view="back">背面</button><button data-view="face">面部</button></nav><button id="motion" aria-pressed="false">播放动作</button><button id="pose" aria-pressed="false">绑定姿势</button><small>拖动环看 · 滚轮或双指缩放</small></footer>
 <script type="application/octet-stream" id="model">/*GLB*/</script>
 <script type="module">
 import * as T from 'three';import {GLTFLoader} from 'gltf-loader';import {OrbitControls} from 'orbit-controls';
 const q=new URLSearchParams(location.search);if(q.has('plate'))document.body.classList.add('plate');
 const el=document.querySelector('canvas'),status=document.querySelector('#loading'),main=document.querySelector('main');
-const views={front:0,quarter:-.50,back:Math.PI-.19,face:.035};
+const views={front:0,quarter:.50,back:Math.PI-.19,face:.035};
 try{
 const raw=atob(document.querySelector('#model').textContent.trim()),bytes=Uint8Array.from(raw,s=>s.charCodeAt(0));
 const gltf=await new GLTFLoader().parseAsync(bytes.buffer,'');const character=gltf.scene;
@@ -34,18 +34,45 @@ character.updateMatrixWorld(true);const bounds=new T.Box3().setFromObject(charac
 const head=character.getObjectByName('Elysia_Head'),hb=head?new T.Box3().setFromObject(head,true):null;
 const headCenter=hb?hb.getCenter(new T.Vector3()):new T.Vector3(center.x,bounds.max.y-size.y*.1,center.z);
 const headSize=hb?hb.getSize(new T.Vector3()):new T.Vector3(.18,.24,.2);
-const angles=/*POSE*/;
-const stance=Object.entries(angles).map(([name,[pitch,tilt]])=>{
-  const b=character.getObjectByName(name);if(!b)return null;
-  const basis=b.getWorldQuaternion(new T.Quaternion());
-  const turn=new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),pitch*Math.PI/180);
-  turn.multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),-tilt*Math.PI/180));
-  return {b,bind:b.quaternion.clone(),delta:basis.clone().invert().multiply(turn).multiply(basis)};
-}).filter(Boolean);let rawPose=false,view='front';
-function pose(raw){
-  stance.forEach(({b,bind,delta})=>{b.quaternion.copy(bind);if(!raw)b.quaternion.multiply(delta);});
-  character.updateMatrixWorld(true);rawPose=raw;document.querySelector('#pose').setAttribute('aria-pressed',String(raw));draw();
+const clip=gltf.animations.find(c=>c.name==='Invitation_Idle');
+if(!clip)throw Error('未找到角色待机动作');
+const mixer=new T.AnimationMixer(character),action=mixer.clipAction(clip);
+const neutral=[];character.traverse(b=>{if(b.userData.neutral)neutral.push([b,b.userData.neutral]);});
+let rawPose=false,view='front',playing=!q.has('plate')&&!matchMedia('(prefers-reduced-motion: reduce)').matches,raf=0,last=0;
+const pos=n=>character.getObjectByName(n).getWorldPosition(new T.Vector3());
+const joints=()=>Object.fromEntries(['hips','left_foot','right_foot','left_lower_leg','right_lower_leg','left_upper_leg','right_upper_leg','left_upper_arm','left_lower_arm','left_hand','right_upper_arm','right_lower_arm','right_hand','right_index_3','right_pinky_3','head'].map(n=>[n,pos(n).toArray()]));
+const opening=joints();
+function tick(ms){
+  if(last&&ms-last>=32){mixer.update(Math.min(.10,(ms-last)/1000));draw();last=ms;}
+  else if(!last)last=ms;
+  raf=requestAnimationFrame(tick);
 }
+function syncMotion(){
+  cancelAnimationFrame(raf);last=0;
+  if(playing&&!rawPose&&!document.hidden)raf=requestAnimationFrame(tick);
+  const b=document.querySelector('#motion');b.disabled=rawPose;b.textContent=playing&&!rawPose?'暂停动作':'播放动作';b.setAttribute('aria-pressed',String(playing&&!rawPose));
+}
+function seek(t){mixer.setTime(t);character.updateMatrixWorld(true);draw();}
+function pose(raw){
+  // The GLB itself opens posed. Start the action once before toggling so Three
+  // captures those defaults; never bake the neutral toggle into the source bind.
+  if(raw){
+    action.paused=true;
+    for(const [b,v] of neutral){
+      if(v.translation)b.position.fromArray(v.translation);
+      if(v.rotation)b.quaternion.fromArray(v.rotation);
+      if(v.scale)b.scale.fromArray(v.scale);
+    }
+  }else{
+    // Three caches the last animated value, so restore its actual frame-zero
+    // transforms even when the next seek returns to exactly the same frame.
+    for(const [b] of neutral){const s=b.userData.studyOpening;b.position.copy(s.p);b.quaternion.copy(s.q);b.scale.copy(s.s);}
+    action.reset().play();seek(0);
+  }
+  character.updateMatrixWorld(true);rawPose=raw;
+  const b=document.querySelector('#pose');b.setAttribute('aria-pressed',String(raw));b.textContent=raw?'返回展示姿势':'绑定姿势';syncMotion();draw();
+}
+for(const [b] of neutral)b.userData.studyOpening={p:b.position.clone(),q:b.quaternion.clone(),s:b.scale.clone()};
 function project(){
   const w=main.clientWidth,h=main.clientHeight,aspect=w/h;
   const height=view==='face'?Math.max(headSize.y*2.12,headSize.x*1.9/aspect):Math.max(size.y*1.09,Math.hypot(size.x,size.z)*1.05/aspect);
@@ -60,9 +87,11 @@ function setView(name){
 }
 document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>setView(b.dataset.view));
 document.querySelector('#pose').onclick=()=>pose(!rawPose);
+document.querySelector('#motion').onclick=()=>{playing=!playing;syncMotion()};
+document.addEventListener('visibilitychange',syncMotion);
 el.addEventListener('keydown',e=>{if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;e.preventDefault();const d=camera.position.clone().sub(ctrl.target).applyAxisAngle(new T.Vector3(0,1,0),e.key==='ArrowLeft'?-.14:.14);camera.position.copy(ctrl.target).add(d);ctrl.update();});
 new ResizeObserver(project).observe(main);pose(false);setView(q.get('view')??'front');status.hidden=true;
 let meshCount=0,bones=0;character.traverse(o=>{meshCount+=Number(!!o.isMesh);bones+=Number(!!o.isBone)});
-window.characterStudy={setView,pose,draw,meshCount,bones,sha256:'/*SHA256*/',handSpan:()=>{const a=character.getObjectByName('left_hand'),b=character.getObjectByName('right_hand');return a&&b?Math.abs(a.getWorldPosition(new T.Vector3()).x-b.getWorldPosition(new T.Vector3()).x):null;}};
+window.characterStudy={setView,pose,draw,seek,joints,opening,duration:clip.duration,meshCount,bones,sha256:'/*SHA256*/'};
 }catch(e){status.textContent='模型未能显示：'+e.message;console.error(e);}
 </script></body></html>

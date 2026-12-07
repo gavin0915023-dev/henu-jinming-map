@@ -755,11 +755,12 @@ def _ellipse_shell(rows, segments=32):
     return build_loft_tube(rings, axis_fn=lambda p: Vector((rows[0][1], rows[0][2], p.z)))
 
 def build_anime_body(mats):
+    from elysia_gesture import hand_shape
     _costume_palette(mats)
     # The natural shoulder slopes back into the neck, with a small dip at the throat.
     # The nude torso stays inside the satin shell below the open neckline.
     torso_levels = [
-        (.845, .092, .065, .006, 0.), (.905, .106, .079, .006, 0.),
+        (.910, .089, .066, .006, 0.), (.932, .100, .074, .006, 0.),
         (.965, .090, .068, .002, 0.), (1.030, .078, .060, 0., 0.),
         (1.095, .088, .066, -.002, .006), (1.165, .104, .075, -.005, .015),
         (1.225, .104, .071, -.002, .009), (1.269, .121, .066, .004, .0),
@@ -788,7 +789,7 @@ def build_anime_body(mats):
     bm_arms = bmesh.new()
     bm_gloves = bmesh.new()
 
-    def tube_from_path(path_spec, segs=18, uv_r=(0.55, 0.85)):
+    def tube_from_path(path_spec, segs=18, uv_r=(0.55, 0.85), across=None):
         trings = []
         centers = [p[0] for p in path_spec]
         for idx, (pt, rx, ry) in enumerate(path_spec):
@@ -797,6 +798,8 @@ def build_anime_body(mats):
             fwd = tg.cross(up)
             if fwd.length < 1e-4:
                 fwd = Vector((0.0, -1.0, 0.0))
+            if across is not None:
+                fwd = across-tg*tg.dot(across)
             fwd.normalize()
             nrm = fwd.cross(tg).normalized()
             trings.append([pt + fwd * (math.cos(2 * math.pi * j / segs) * rx) + nrm * (math.sin(2 * math.pi * j / segs) * ry) for j in range(segs)])
@@ -825,47 +828,35 @@ def build_anime_body(mats):
             (el, .025, .024),
             (el.lerp(wr,.12), .024, .023),
         ]
+        wr,hd,hand_dir,palm_in,palm_side,fingers = hand_shape(side)
         g_pts = [
             (sh.lerp(el, 0.94), 0.0275, 0.0265),
+            (sh.lerp(el, 0.975), 0.0272, 0.0263),
             (el, 0.027, 0.026),
+            (el.lerp(wr, 0.065), 0.0273, 0.026),
+            (el.lerp(wr, 0.22), 0.0288, 0.0265),
             (el.lerp(wr, 0.36), 0.026, 0.025),
             (el.lerp(wr, 0.74), 0.021, 0.020),
             (wr, 0.017, 0.015),
-            (wr.lerp(hd, 0.46), 0.022, 0.012),
-            (wr.lerp(hd, 0.85), 0.020, 0.010),
-            (hd, 0.015, 0.008),
+            (wr.lerp(hd, 0.18), 0.018, 0.012),
+            (wr.lerp(hd, 0.46)+palm_in*.0015, 0.0215, 0.011),
+            (wr.lerp(hd, 0.70), 0.023, 0.010),
+            (wr.lerp(hd, 0.86), 0.022, 0.008),
+            (hd-hand_dir*.002+palm_side*-.002, 0.0185, 0.006),
         ]
         merge_bmesh(bm_arms, tube_from_path(u_pts, segs=18, uv_r=(0.72, 0.92)))
-        merge_bmesh(bm_gloves, tube_from_path(g_pts, segs=18, uv_r=(0.55, 0.92)))
-
-        # Rounded, gently curled fingers. The last ring tapers to the fingertip
-        # instead of leaving a rectangular cut across each glove finger.
-        hand_dir = (hd - wr).normalized()
-        palm_in = Vector((-side * 0.50, -0.78, -0.25)).normalized()
-        palm_side = hand_dir.cross(palm_in).normalized()
-        def glove_finger(points,radius):
-            sections=[]
-            for j in range(12):
-                t=j/11
-                rr=radius*(1.-.24*t+.05*math.sin(2.*math.pi*t)**2)
-                rr*=max(.075,math.sqrt(max(0.,1.-(max(0.,t-.79)/.21)**2)))
-                sections.append((eval_cubic(points,t),rr,.85*rr))
-            merge_bmesh(bm_gloves,tube_from_path(sections,10))
-        finger_specs = [
-            (-0.011, 0.042, 0.0046, 0.46),
-            (-0.003, 0.045, 0.0046, 0.77),
-            ( 0.005, 0.042, 0.0044, 0.99),
-            ( 0.012, 0.034, 0.0039, 1.06),
-        ]
-        for off_s, flen, frad, curl in finger_specs:
-            base = wr.lerp(hd, 0.88) + palm_side * (off_s * side)
-            p1 = base + hand_dir * (flen * 0.46) + palm_in * (flen * 0.16 * curl)
-            p2 = base + hand_dir * (flen * 0.84) + palm_in * (flen * 0.44 * curl)
-            p3 = base + hand_dir * (flen * 1.00) + palm_in * (flen * 0.72 * curl)
-            glove_finger([base,p1,p2,p3],frad)
-        th0 = wr.lerp(hd, 0.48) + palm_side * (-0.014 * side) + palm_in * 0.007
-        th3 = th0 + hand_dir * 0.032 + palm_in * 0.018 + palm_side * (-0.010 * side)
-        glove_finger([th0,th0.lerp(th3,.45)-palm_in*.004,th0.lerp(th3,.78),th3],.005)
+        merge_bmesh(bm_gloves, tube_from_path(g_pts, segs=24, uv_r=(0.55, 0.92), across=palm_side))
+        for name,(points,radius) in fingers.items():
+            # Rings straddle each hinge, retaining the pad on a bent finger.
+            sections=[(points[0]-(points[1]-points[0]).normalized()*.005,radius*.87,radius*.82)]
+            for k in range(3):
+                for j in range(7 if k==2 else 6):
+                    t=j/6; u=(k+t)/3
+                    c=points[k].lerp(points[k+1],t)
+                    r=radius*(1.-.24*u+.035*math.cos(math.tau*t))
+                    r*=max(.07,math.sqrt(max(0.,1.-(max(0.,t-.56)/.44)**2))) if k==2 else 1.
+                    sections.append((c,r,r*.90))
+            merge_bmesh(bm_gloves,tube_from_path(sections,12,across=palm_side))
 
     # One continuous outer surface from throat to upper arms. Merely overlapping
     # a capped arm tube with the chest leaves a plate-shaped hole when posed.
@@ -934,7 +925,8 @@ def build_anime_body(mats):
     bm_shoes = bmesh.new()
     for side in (-1.0, 1.0):
         leg_profile = [
-            (0.875, side * 0.068, 0.006, 0.066, 0.072),
+            (0.875, side * 0.068, 0.006, 0.054, 0.059),
+            (0.825, side * 0.071, 0.005, 0.0595, 0.0640),
             (0.790, side * 0.073, 0.004, 0.064, 0.068),
             (0.705, side * 0.071, 0.002, 0.058, 0.060),
             (0.595, side * 0.068, 0.000, 0.050, 0.052),
@@ -972,7 +964,7 @@ def build_anime_body(mats):
     for side in (-1., 1.):
         rings = []
         for z, waist_x, waist_y, off, thigh_x, thigh_y, leg_mix in [
-            (1.01,.088,.069,.060,.063,.063,0.0), (.967,.105,.080,.066,.068,.072,0.0),
+            (1.01,.083,.061,.060,.063,.063,0.0), (.967,.098,.074,.066,.068,.072,0.0),
             (.924,.123,.093,.067,.070,.078,.07), (.889,.136,.101,.068,.071,.079,.26),
             (.860,.139,.102,.068,.071,.077,.63), (.839,.138,.096,.068,.070,.075,.90),
             (.820,.136,.091,.069,.069,.074,1.0),
@@ -995,13 +987,17 @@ def build_anime_body(mats):
         shoe_parts.append((_ellipse_shell([
             (lambda a,s=side: .674 + .035*s*math.sin(a) + .012*math.cos(2*a), side*.071,.002,.0586,.0610),
             (.625,side*.069,.001,.0545,.0560),(.59,side*.068,0,.0508,.0533),
-            (.495,xc,-.004,.0423,.0443),(.412,side*.064,.005,.0453,.0483),
+            (.542,side*.0665,-.002,.046,.0488),(.514,xc,-.003,.0435,.046),
+            (.495,xc,-.004,.0423,.0443),(.474,xc,-.002,.0427,.0455),
+            (.448,side*.0645,.002,.044,.047),(.412,side*.064,.005,.0453,.0483),
             (.315,side*.063,.009,.0445,.0474),(.207,side*.062,.006,.0319,.0354),
             (.105,side*.062,.004,.0258,.0288)
         ]), 'StockingCloud'))
         crown=lambda a,s=side: .492+.055*s*math.sin(a)+.009*math.cos(2*a)
         shoe_parts.append((_ellipse_shell([
-            (crown,xc,-.004,.0450,.0475),(.438,side*.064,.003,.0462,.0500),
+            (crown,xc,-.004,.0450,.0475),
+            (lambda a,c=crown: .56*c(a)+.44*.418,xc,-.002,.0452,.0484),
+            (.418,side*.064,.004,.0462,.0500),
             (.365,side*.063,.008,.0464,.0505),(.310,side*.063,.009,.0458,.0491),
             (.234,side*.062,.006,.0359,.0396),(.164,side*.062,.005,.0308,.0342),
             (.111,side*.062,.003,.0268,.0300),(.079,side*.062,-.001,.0275,.0350),
@@ -1177,6 +1173,7 @@ def build_elysia_gown(mats):
                                      lambda t:.001+.0034*(1.-t)+.0028*sin(pi*t)**.7,.0022), 'RoseGold'))
                 p=tip(.93)
                 dress_parts.append((_cabochon(p.x,p.y,p.z,.0032,.0028,.0054),'RoseGold'))
+    fitted_parts=len(dress_parts)
     tabard([(-.013,-.079,1.033),(-.045,-.133,.952),(-.049,-.105,.823),(-.013,-.097,.770)],.046,'IvorySilk',True)
     tabard([(.059,-.070,.995),(.069,-.116,.921),(.076,-.100,.774),(.063,-.096,.673)],.039,'PearlSilk',True,True)
 
@@ -1264,16 +1261,18 @@ def build_elysia_gown(mats):
                      lambda t:.0010+.0022*sin(pi*t),'Mat_Gold')
     gold_parts.append((_cabochon(.072,-.133,.916,.006,.004,.019),'IrisEnamel'))
 
-    dress_obj,dress_out=_costume_mesh('Elysia_Gown',dress_parts,mats,'Mat_Outline_Dress',.0007)
+    bodice,bodice_out=_costume_mesh('Elysia_Bodice',dress_parts[:fitted_parts],mats,'Mat_Outline_Dress',.0007)
+    dress_obj,dress_out=_costume_mesh('Elysia_Tabards',dress_parts[fitted_parts:],mats,'Mat_Outline_Dress',.0007)
     rib_obj,rib_out=_costume_mesh('Elysia_Ribbons',rib_parts,mats,'Mat_Outline_Dress',.00065)
     gold_obj,gold_out=_costume_mesh('Elysia_Jewelry',gold_parts,mats,'Mat_Outline_Dress',.0005)
-    return dress_obj, dress_out, sheer_obj, rib_obj, rib_out, gold_obj, gold_out
+    return bodice, bodice_out, dress_obj, dress_out, sheer_obj, rib_obj, rib_out, gold_obj, gold_out
 
 
 # ==============================================================================
-# 5. FULL 58-BONE GAME ARMATURE + CLEAN WEIGHTING (FOR BOTH MESHES & OUTLINES!)
+# 5. BODY, FINGERS AND COSTUME RIG
 # ==============================================================================
 def build_armature_and_skin(groups):
+    from elysia_gesture import hand_shape
     arm_data = bpy.data.armatures.new('Elysia_Rig')
     arm_obj = bpy.data.objects.new('Elysia_Armature', arm_data)
     bpy.context.collection.objects.link(arm_obj)
@@ -1295,11 +1294,26 @@ def build_armature_and_skin(groups):
     add_bone('neck', (0, 0.004, 1.325), (0, 0.004, 1.390), 'chest')
     add_bone('head', (0, 0.004, 1.390), (0, 0.004, 1.610), 'neck')
 
+    finger_segments = {}
     for side, tag in [(1.0, 'left'), (-1.0, 'right')]:
         add_bone(f'{tag}_shoulder', (side * 0.050, 0.003, 1.304), (side * 0.140, 0.006, 1.300), 'chest')
         add_bone(f'{tag}_upper_arm', (side * 0.140, 0.006, 1.300), (side * 0.258, 0.022, 1.108), f'{tag}_shoulder')
         add_bone(f'{tag}_lower_arm', (side * 0.258, 0.022, 1.108), (side * 0.362, -0.020, 0.928), f'{tag}_upper_arm')
-        add_bone(f'{tag}_hand', (side * 0.362, -0.020, 0.928), (side * 0.415, -0.040, 0.860), f'{tag}_lower_arm')
+        for joint,parent in [('elbow_fold','upper_arm'),('forearm_roll','lower_arm')]:
+            add_bone(f'{tag}_{joint}', (side*.258,.022,1.108), (side*.362,-.020,.928), f'{tag}_{parent}')
+        add_bone(f'{tag}_hand', (side * 0.362, -0.020, 0.928), (side * 0.415, -0.040, 0.860), f'{tag}_forearm_roll')
+        wrist,_,hand_dir,_,_,digits=hand_shape(side)
+        segments=[]
+        for name,(points,radius) in digits.items():
+            parent=f'{tag}_hand'
+            for i,(a,b) in enumerate(zip(points,points[1:])):
+                key=f'{tag}_{name}_{i+1}'
+                add_bone(key,a,b,parent)
+                vec=b-a
+                segments.append((key,parent,f'{tag}_{name}_{i+2}' if i<2 else None,
+                                 a,vec,1./vec.length_squared,radius))
+                parent=key
+        finger_segments[tag]=(wrist,hand_dir,segments)
 
     for side, tag in [(1.0, 'left'), (-1.0, 'right')]:
         add_bone(f'{tag}_upper_leg', (side * 0.068, 0.005, 0.875), (side * 0.065, -0.004, 0.495), 'hips')
@@ -1374,8 +1388,8 @@ def build_armature_and_skin(groups):
         if z < 1.18:
             t = smooth_blend(z, 1.06, 1.18)
             return {'spine': 1.0 - t, 'chest': t}
-        if z < 1.335:
-            t = smooth_blend(z, 1.285, 1.335)
+        if z < 1.365:
+            t = smooth_blend(z, 1.299, 1.355)*(1.-smooth_blend(abs(co.x),.039,.096))
             return {'chest': 1.0 - t, 'neck': t}
         t = smooth_blend(z, 1.365, 1.405)
         return {'neck': 1.0 - t, 'head': t}
@@ -1393,13 +1407,35 @@ def build_armature_and_skin(groups):
             return {f'{tag}_shoulder': 1.0 - t, f'{tag}_upper_arm': t}
         if d_wr < 0.86:
             t = smooth_blend(d_el, 0.85, 1.15)
-            return {f'{tag}_upper_arm': 1.0 - t, f'{tag}_lower_arm': t}
+            lower=max(0.,2.*t-1.)
+            roll=smooth_blend(d_wr,.075,.86)
+            return {f'{tag}_upper_arm':max(0.,1.-2.*t), f'{tag}_elbow_fold':1.-abs(2.*t-1.),
+                    f'{tag}_lower_arm':lower*(1.-roll), f'{tag}_forearm_roll':lower*roll}
+        wrist,aim,segments=finger_segments[tag]
+        if (co-wrist).dot(aim)>.017:
+            nearest=None
+            for key,prior,nxt,a,v,inv,radius in segments:
+                along=(co-a).dot(v)*inv
+                distance=(co-a-v*max(0.,min(1.,along))).length_squared
+                if nearest is None or distance<nearest[0]:
+                    nearest=(distance,key,prior,nxt,along,radius)
+            ds,key,prior,nxt,u,r=nearest
+            if ds<(r+.0034)**2:
+                if u<.25:
+                    blend=smooth_blend(u,-.24,.25)
+                    return {prior:1.-blend,key:blend}
+                if nxt and u>.75:
+                    blend=smooth_blend(u,.75,1.24)
+                    return {key:1.-blend,nxt:blend}
+                return {key:1.}
         t = smooth_blend(d_wr, 0.86, 1.06)
-        return {f'{tag}_lower_arm': 1.0 - t, f'{tag}_hand': t}
+        return {f'{tag}_forearm_roll': 1.0 - t, f'{tag}_hand': t}
 
     def leg_w(co):
         tag = 'left' if co.x >= 0 else 'right'
         z = co.z
+        if z > .925:
+            return torso_w(co)
         if z > 0.81:
             t = smooth_blend(0.89 - z, 0.0, 0.08)
             return {'hips': 1.0 - t, f'{tag}_upper_leg': t}
@@ -1482,7 +1518,6 @@ def build_armature_and_skin(groups):
     set_weights(groups['legs'], leg_w)
     set_weights(groups['gown'], gown_w)
     set_weights(groups['sheer'], sheer_w)
-    set_weights(groups['ribbons'], lambda co: {'head': 1.0} if co.z > 1.48 else ({'neck': 0.85, 'chest': 0.15} if co.z > 1.28 else (torso_w(co) if co.z > 1.08 else (gown_w(co) if co.y < 0 else sheer_w(co)))))
     return arm_obj
 
 
@@ -1563,28 +1598,29 @@ def main():
     head_obj, head_out, ears_obj, ears_out = build_anime_head(mats)
     hair_obj, hair_out, acc_obj, acc_out, veil_obj = build_elysia_hair(mats)
     torso_obj, torso_out, gloves_obj, gloves_out, legs_obj, legs_out, shoes_obj, shoes_out = build_anime_body(mats)
-    dress_obj, dress_out, sheer_obj, rib_obj, rib_out, gold_obj, gold_out = build_elysia_gown(mats)
+    bodice,bodice_out,dress_obj,dress_out,sheer_obj,rib_obj,rib_out,gold_obj,gold_out = build_elysia_gown(mats)
 
     groups = {
         'head': [head_obj, head_out, ears_obj, ears_out, acc_obj, acc_out],
         'hair': [hair_obj, hair_out],
         'veil': [veil_obj],
-        'torso': [gold_obj, gold_out],
+        'torso': [gold_obj, gold_out, bodice, bodice_out, rib_obj, rib_out],
         'skin': [torso_obj, torso_out],
         'arms': [gloves_obj, gloves_out],
         'legs': [legs_obj, legs_out, shoes_obj, shoes_out],
         'gown': [dress_obj, dress_out],
         'sheer': [sheer_obj],
-        'ribbons': [rib_obj, rib_out],
     }
 
-    print('Building 58-bone humanoid + flowing skirt/hair/veil Armature...')
+    print('Binding the body, articulated gloves, skirt, hair and veil...')
     arm_obj = build_armature_and_skin(groups)
     all_objs = [o for lst in groups.values() for o in lst]
     total_tris = sum(sum(len(p.vertices)-2 for p in o.data.polygons) for o in all_objs)
     print(f'Built reference study: {len(all_objs)} mesh objects, {total_tris} triangles, {len(arm_obj.data.bones)} bones')
 
     os.makedirs(os.path.dirname(OUT_GLB), exist_ok=True)
+    from elysia_gesture import animate, set_glb_opening_pose
+    animate(arm_obj)
     bpy.ops.export_scene.gltf(
         filepath=OUT_GLB,
         export_format='GLB',
@@ -1596,9 +1632,15 @@ def main():
         export_skins=True,
         export_morph=True,
         export_morph_normal=False,
-        export_animations=False,
+        export_animations=True,
+        export_animation_mode='ACTIVE_ACTIONS',
+        export_anim_slide_to_zero=True,
+        export_rest_position_armature=True,
+        export_frame_range=True,
+        export_frame_step=2,
         export_image_format='AUTO',
     )
+    set_glb_opening_pose(OUT_GLB)
     from elysia_studio import save_studio, render_studio_views
     save_studio(arm_obj, os.path.dirname(OUT_GLB))
     if RENDER_DIR:
